@@ -10,9 +10,11 @@ Daten-Overlay → Export.
 
 ## Aktueller Stand / Nächster Schritt
 
-- **Stand:** Planung abgeschlossen. Noch kein Code.
-- **Nächster Schritt:** Phase 0 — Xcode-Projekt/Swift Package anlegen, Dependencies
-  einbinden, leeres SwiftUI-Fenster startet.
+- **Stand:** Phase 0 abgeschlossen. SwiftPM-Paket steht, baut, App startet, Tests grün.
+- **Nächster Schritt:** Phase 1 — GPX-Parser (`CoreGPX`) → `TelemetryTrack`, danach
+  FIT-Parser (`FitDataProtocol`); Distanz/Speed/Grade ableiten & glätten;
+  Beispiel-Fixtures (Strava-GPX, Garmin-FIT) unter
+  `Tests/VideoOverlayCoreTests/Fixtures/` ablegen und Unit-Tests schreiben.
 - **Externe Abhängigkeit (parallel):** Phase 4 braucht einen Input des Nutzers —
   den **Link/die URL aus Claude Design** (entsteht aus `docs/DESIGN_BRIEF.md`).
   Phase 0–3 sind davon unabhängig und können vorher laufen.
@@ -80,10 +82,15 @@ struct TelemetryTrack {
 ## Phasen
 
 ### Phase 0 — Projekt-Setup
-- [ ] Xcode-Projekt "VideoOverlay" (macOS App, SwiftUI) ODER SwiftPM-Executable anlegen.
-- [ ] Dependencies: `CoreGPX`, `FitDataProtocol` (SPM). FIT-SDK-Fallback evaluieren.
-- [ ] App startet mit leerem Fenster + Grundnavigation (Import → Editor → Export).
-- [ ] Git-Repo initialisieren, `.gitignore` für Xcode/Swift.
+- [x] SwiftPM-Paket "VideoOverlay" angelegt (Executable `VideoOverlayApp` +
+      testbare Library `VideoOverlayCore`). Xcode-Projekt bewusst nicht — SwiftPM
+      ist CLI-/Test-/Versionskontroll-freundlicher; Xcode-Wrapper später möglich.
+- [x] Dependencies via SPM eingebunden: `CoreGPX` 0.9.3, `FitDataProtocol` 2.1.6
+      (zieht DataDecoder, FitnessUnits, AntMessageProtocol transitiv). FIT-SDK-Fallback
+      bleibt in Phase 1 offen.
+- [x] App startet mit leerem Fenster + Grundnavigation (Import → Editor → Export)
+      via `NavigationSplitView`; Platzhalter-Views je Schritt.
+- [x] Git-Repo initialisiert, `.gitignore` für Swift/Xcode.
 
 ### Phase 1 — Daten-Parsing & Modell
 - [ ] `TelemetrySample` / `TelemetryTrack` Modell implementieren.
@@ -144,6 +151,11 @@ struct TelemetryTrack {
   Output direkt in Preview- und Export-Pfad nutzbar ist.
 - **2026-06-17** Sync = Auto (Zeitstempel) + manueller Offset-Slider (Industriestandard,
   weil Action-Cam-Uhren oft ungenau sind).
+- **2026-06-17** Phase 0: **SwiftPM statt Xcode-Projekt** gewählt. Vorteile: Build/Test/Run
+  komplett über CLI, sauber versionierbar (kein `.pbxproj`-Merge-Schmerz), `swift test`
+  deckt die geforderten deterministischen Parser-Tests direkt ab. Trennung in Library
+  (`VideoOverlayCore`, testbar, ohne UI) + Executable (`VideoOverlayApp`, SwiftUI). Bei
+  Bedarf (Entitlements, App-Bundle, Notarisierung) später per Xcode-Projekt umhüllbar.
 
 ## Offene Fragen / Risiken
 
