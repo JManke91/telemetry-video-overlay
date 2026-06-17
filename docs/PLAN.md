@@ -13,8 +13,17 @@ Daten-Overlay → Export.
 - **Stand:** Phase 0 abgeschlossen. SwiftPM-Paket steht, baut, App startet, Tests grün.
 - **Nächster Schritt:** Phase 1 — GPX-Parser (`CoreGPX`) → `TelemetryTrack`, danach
   FIT-Parser (`FitDataProtocol`); Distanz/Speed/Grade ableiten & glätten;
-  Beispiel-Fixtures (Strava-GPX, Garmin-FIT) unter
-  `Tests/VideoOverlayCoreTests/Fixtures/` ablegen und Unit-Tests schreiben.
+  Unit-Tests gegen die Fixtures schreiben.
+- **Fixtures vorhanden** (vom Nutzer abgelegt, `Tests/VideoOverlayCoreTests/Fixtures/`,
+  **dieselbe Fahrt** in beiden Formaten — gut für Cross-Validierung):
+  - `strava-Fahrt_am_Nachmittag.gpx` — StravaGPX, **7651 Trackpoints @ 1 Hz**,
+    04.06.2026 11:00:22Z–13:44:51Z (~2h45m). Felder: lat/lon/ele/time +
+    `gpxtpx:hr`, `gpxtpx:cad`, `gpxtpx:atemp`. **Kein Power, keine Speed/Distance**
+    → Speed/Distance/Grade müssen aus GPS+Höhe abgeleitet & geglättet werden.
+  - `garmin-23129206958_ACTIVITY.fit` — Garmin Edge (~305 KB), liefert laut FIT-Schema
+    voraussichtlich Speed/Distance/Power/Cadence/HR/Höhe direkt (in Phase 1 verifizieren).
+  - Beide Dateien sind im Repo committet und werden via `resources: .copy("Fixtures")`
+    ins Test-Bundle kopiert (Zugriff im Test über `Bundle.module.url(forResource:…)`).
 - **Externe Abhängigkeit (parallel):** Phase 4 braucht einen Input des Nutzers —
   den **Link/die URL aus Claude Design** (entsteht aus `docs/DESIGN_BRIEF.md`).
   Phase 0–3 sind davon unabhängig und können vorher laufen.
