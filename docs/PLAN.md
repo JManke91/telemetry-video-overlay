@@ -1,0 +1,154 @@
+# Entwicklungsplan — VideoOverlay
+
+Native macOS-App: Action-Cam-Video + Telemetrie (GPX/FIT) → synchronisiertes
+Daten-Overlay → Export.
+
+> **Pflege-Hinweis:** Diese Datei wird während der Umsetzung laufend aktualisiert.
+> Checkboxen abhaken, "Aktueller Stand" pflegen, Entscheidungen loggen.
+
+---
+
+## Aktueller Stand / Nächster Schritt
+
+- **Stand:** Planung abgeschlossen. Noch kein Code.
+- **Nächster Schritt:** Phase 0 — Xcode-Projekt/Swift Package anlegen, Dependencies
+  einbinden, leeres SwiftUI-Fenster startet.
+- **Externe Abhängigkeit (parallel):** Phase 4 braucht einen Input des Nutzers —
+  den **Link/die URL aus Claude Design** (entsteht aus `docs/DESIGN_BRIEF.md`).
+  Phase 0–3 sind davon unabhängig und können vorher laufen.
+
+---
+
+## Produktentscheidungen (fix)
+
+- Plattform: **nativ macOS** (Swift/SwiftUI), Mac-only.
+- Datenquellen MVP: **GPX (Strava)** + **FIT (Garmin Edge 860)**. TCX & GoPro-GPMF später.
+- Overlay: **fertige Presets zuerst** (2–3 Themes), freier Editor als spätere Ausbaustufe.
+- Felder MVP: Geschwindigkeit, Distanz, Höhe, Steigung (%) + Höhenprofil,
+  Herzfrequenz, Power, Trittfrequenz, Mini-Karte mit Track + Positionsmarker.
+
+---
+
+## Architektur-Überblick
+
+```
+┌────────────┐   ┌─────────────┐   ┌──────────┐   ┌───────────┐   ┌──────────┐
+│  Import    │ → │   Parsing   │ → │   Sync   │ → │  Render   │ → │  Export  │
+│ Video+Data │   │ GPX / FIT   │   │ Offset   │   │ Overlay   │   │ AVWriter │
+└────────────┘   └─────────────┘   └──────────┘   └───────────┘   └──────────┘
+                        │                │              │
+                        ▼                ▼              ▼
+                 [TelemetrySample]  Interpolation  SwiftUI-Overlay
+                 timeline (model)   auf Frame-Zeit  (Claude Design)
+```
+
+**Zentrales Datenmodell**
+
+```swift
+struct TelemetrySample {
+    var time: TimeInterval      // absolut (Unix) oder relativ zum Aktivitätsstart
+    var coordinate: CLLocationCoordinate2D?
+    var altitude: Double?       // m
+    var speed: Double?          // m/s
+    var distance: Double?       // m, kumuliert
+    var grade: Double?          // % (berechnet aus Höhe/Distanz, geglättet)
+    var heartRate: Double?      // bpm
+    var power: Double?          // W
+    var cadence: Double?        // rpm
+}
+
+struct TelemetryTrack {
+    var samples: [TelemetrySample]   // zeitlich sortiert
+    var startDate: Date
+    func sample(at videoTime: TimeInterval, offset: TimeInterval) -> TelemetrySample // interpoliert
+}
+```
+
+**Rendering-Strategie (Kern der App)**
+- Overlay = eine SwiftUI-`View`, die einen `TelemetrySample` als Input nimmt.
+- **Preview:** `AVPlayer` + `addPeriodicTimeObserver`; Overlay-View liegt als
+  SwiftUI-Layer über dem Video und wird bei jedem Tick mit dem interpolierten
+  Sample aktualisiert → flüssige Echtzeit-Vorschau.
+- **Export:** Custom `AVVideoCompositing`. Pro Frame:
+  1. Frame-Zeit → interpolierter `TelemetrySample`.
+  2. Overlay-SwiftUI-View via `ImageRenderer` → `CGImage` → `CVPixelBuffer`.
+  3. Frame + Overlay via Core Image/Metal compositen → an `AVAssetWriter`.
+  - Optimierung: ImageRenderer-Caching, ggf. Overlay nur bei Wertänderung neu rendern.
+
+---
+
+## Phasen
+
+### Phase 0 — Projekt-Setup
+- [ ] Xcode-Projekt "VideoOverlay" (macOS App, SwiftUI) ODER SwiftPM-Executable anlegen.
+- [ ] Dependencies: `CoreGPX`, `FitDataProtocol` (SPM). FIT-SDK-Fallback evaluieren.
+- [ ] App startet mit leerem Fenster + Grundnavigation (Import → Editor → Export).
+- [ ] Git-Repo initialisieren, `.gitignore` für Xcode/Swift.
+
+### Phase 1 — Daten-Parsing & Modell
+- [ ] `TelemetrySample` / `TelemetryTrack` Modell implementieren.
+- [ ] GPX-Parser → Track (Zeit, lat/lon, Höhe; HR/Cadence aus Extensions wenn vorhanden).
+- [ ] FIT-Parser → Track (Speed, Distanz, Power, Cadence, HR, Höhe).
+- [ ] Distanz/Speed/Grade ableiten & glätten, wo Quelle sie nicht liefert.
+- [ ] Unit-Tests mit Beispiel-Dateien (Strava-GPX, Garmin-FIT).
+
+### Phase 2 — Video-Import & Synchronisation
+- [ ] Video-Auswahl (Drag&Drop + NSOpenPanel), `AVAsset` laden, `creationDate` lesen.
+- [ ] Auto-Sync: Video-Startzeit ↔ Telemetrie-Startzeit matchen.
+- [ ] Manueller Offset-Slider (Sekunden, fein), live im Preview sichtbar.
+- [ ] Interpolation `sample(at:offset:)` (linear, GPS-Lücken behandeln).
+
+### Phase 3 — Live-Preview
+- [ ] `AVPlayer`-Preview mit Transport (Play/Pause/Scrub).
+- [ ] Periodic Time Observer → Overlay-View mit interpoliertem Sample updaten.
+- [ ] Platzhalter-Overlay (vor Claude-Design-Integration), um Pipeline zu testen.
+
+### Phase 4 — Overlay-Design integrieren (Claude Design)
+> **Voraussetzung (Nutzer-Input):** Nutzer gibt `docs/DESIGN_BRIEF.md` an Claude Design
+> und liefert den **resultierenden Link/die URL** zurück. Diese wird importiert
+> (Vercel-Tool `import-claude-design-from-url`) → daraus die SwiftUI-Overlay-Views.
+- [ ] Claude-Design-**Link/URL** vom Nutzer erhalten.
+- [ ] Design von der URL importieren → SwiftUI-Overlay-Views übernehmen.
+- [ ] Views an `TelemetrySample` binden; 2–3 Presets/Themes umschaltbar.
+- [ ] Komponenten: Speed-Gauge, Distanz/Höhe-Panel, Steigung + Höhenprofil-Chart
+      (mit mitlaufendem Marker), HR/Power/Cadence, Mini-Karte mit Track.
+- [ ] Lesbarkeit über beliebigem Video sicherstellen (Panels, Schatten, Outlines).
+- [ ] Skalierung 1080p/4K (auflösungsunabhängige Größen).
+
+### Phase 5 — Export
+- [ ] Custom `AVVideoCompositing` + `AVAssetWriter` Pipeline.
+- [ ] Pro-Frame Overlay-Rasterisierung (`ImageRenderer`) + Compositing.
+- [ ] VideoToolbox-Hardware-Encoding (H.264/HEVC), Audio durchschleifen.
+- [ ] Export-Optionen: Auflösung, Codec, Bitrate, Zielordner.
+- [ ] Fortschrittsanzeige + Abbrechen.
+
+### Phase 6 — Politur & Robustheit
+- [ ] Fehlerbehandlung (kaputte/leere Dateien, fehlende GPS, Zeitversatz).
+- [ ] Projekt speichern/laden (gewählte Dateien, Offset, Preset).
+- [ ] Performance-Tuning Export (Caching, Parallelisierung).
+- [ ] App-Icon, About, einfache Onboarding-Hinweise.
+
+### Backlog (nach MVP)
+- [ ] TCX-Support, GoPro-GPMF (Telemetrie aus Video extrahieren).
+- [ ] Freier Overlay-Editor (Drag&Drop-Platzierung, eigene Felder).
+- [ ] Weitere Felder: Temperatur, Laps, Gradient-Farbskala, Geschwindigkeitsverlauf.
+- [ ] Cross-Platform-Überlegung (nur falls je gewünscht).
+
+---
+
+## Entscheidungslog
+
+- **2026-06-17** Tech-Stack: nativ macOS/Swift gewählt (Video-Performance,
+  Hardware-Encoding, saubere AVFoundation-Integration) statt Electron.
+- **2026-06-17** Overlay als SwiftUI-View + `ImageRenderer`, damit Claude-Design-
+  Output direkt in Preview- und Export-Pfad nutzbar ist.
+- **2026-06-17** Sync = Auto (Zeitstempel) + manueller Offset-Slider (Industriestandard,
+  weil Action-Cam-Uhren oft ungenau sind).
+
+## Offene Fragen / Risiken
+
+- FIT-Parsing-Lib: `FitDataProtocol` (Swift, MIT) vs. Garmin FIT SDK (C/ObjC-Bridge).
+  In Phase 1 final entscheiden.
+- Export-Performance bei 4K: Pro-Frame-ImageRenderer könnte zum Flaschenhals werden →
+  ggf. Overlay nur bei Sample-Änderung neu rendern + auf Metal-Compositing setzen.
+- GPS-Lücken/Ausreißer: Glättung (Kalman/Moving-Average) ggf. nötig.
