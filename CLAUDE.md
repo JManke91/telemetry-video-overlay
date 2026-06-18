@@ -32,4 +32,30 @@ Herzfrequenz, Power, Trittfrequenz, Mini-Karte) versieht und exportiert.
 - Swift Concurrency (`async/await`, Actors) für Parsing & Export.
 - Keine Force-Unwraps in Produktionspfaden; Fehler als `throws` + typed errors.
 - Tests für Parser & Interpolation (deterministisch, ohne UI).
-- Build/Run via Xcode-Projekt bzw. Swift Package (siehe PLAN Phase 0).
+
+## Build, Run & Release (Phase 7)
+
+**Hybrides Setup:** `Package.swift` ist die Quelle für `VideoOverlayCore` + Tests
+(CLI/CI). Das auslieferbare macOS-App-Bundle baut ein **Xcode-Projekt, das via
+XcodeGen aus `project.yml` generiert** wird. Das `VideoOverlay.xcodeproj` ist
+**git-ignored** (jederzeit reproduzierbar) — nie committen.
+
+- **Lokal in Xcode bauen:** `./scripts/gen-project.sh` (= `xcodegen generate`) →
+  `open VideoOverlay.xcodeproj` → Scheme **`VideoOverlay`** (App; `VideoOverlayCore`
+  ist nur die Library) → ⌘R. Lokaler Run nutzt Ad-hoc-Signierung („Sign to Run
+  Locally"), **kein Zertifikat nötig**.
+- **WICHTIG — nie** Build-Settings direkt im `.xcodeproj` ändern (wird überschrieben):
+  alle Projekt-Änderungen in **`project.yml`** machen, dann `gen-project.sh` neu laufen.
+  **Nach dem Anlegen neuer Quelldateien** unter `Sources/VideoOverlayApp/` einmal
+  `gen-project.sh` ausführen, damit Xcode sie sieht.
+- **Info.plist & Entitlements** (`App/Info.plist`, `App/VideoOverlay.entitlements`)
+  werden über Build-Settings nur **referenziert**, **nicht** von XcodeGen generiert —
+  ein `info:`/`entitlements:`-Block in `project.yml` würde die UTType-/DocType-
+  Deklarationen überschreiben.
+- **Tests** weiterhin nur per CLI: `swift test`. Schneller App-Lauf ohne Xcode:
+  `swift run VideoOverlayApp` (Produktname ≠ Xcode-Target, sonst Namenskollision).
+- **Release (Developer ID + Notarisierung):** `./scripts/build-release.sh`
+  (archive → export → notarytool → stapler). Zertifikat/Notar-Profil sind eingerichtet;
+  Schritt-für-Schritt + Zweit-Mac-Abnahme in **`docs/RELEASE.md`**. Bundle-ID
+  `de.julianmanke.videooverlay`, Projekt-UTType `de.julianmanke.videooverlay.project`.
+  Kein App-Sandbox (Direktvertrieb) → `ProjectFile` nutzt normale Bookmarks.
