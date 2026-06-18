@@ -9,6 +9,12 @@ Package.resolved
 DerivedData/
 *.xcuserstate
 
+# XcodeGen-generiertes Projekt (Quelle: project.yml → `xcodegen generate`)
+VideoOverlay.xcodeproj/
+
+# Phase-7-Release-Artefakte (Archive, exportierte/notarisierte .app, .zip)
+dist/
+
 # macOS
 .DS_Store
 

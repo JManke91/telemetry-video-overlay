@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Phase 7: Developer-ID-Vertrieb, NICHT Mac App Store.
+  Bewusst KEIN com.apple.security.app-sandbox — sonst bräuchte der
+  ProjectFile-Bookmark-Code Security-Scoped Bookmarks (siehe PLAN, Phase 7).
+  Hardened Runtime wird über die Build-Einstellung ENABLE_HARDENED_RUNTIME
+  aktiviert (Codesign-Flag), nicht hier. Es sind keine Hardened-Runtime-
+  Ausnahmen nötig: die SPM-Abhängigkeiten werden statisch in die Binary
+  gelinkt, es werden keine fremdsignierten Bibliotheken nachgeladen.
+-->
+<plist version="1.0">
+<dict>
+</dict>
+</plist>

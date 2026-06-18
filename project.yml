@@ -1,0 +1,58 @@
+# Phase 7: XcodeGen-Definition für das auslieferbare App-Bundle.
+#
+# Quelle der Wahrheit bleibt hybrid:
+#   • Package.swift  → VideoOverlayCore + Tests (CLI/CI, `swift test`)
+#   • dieses Projekt → baut nur das macOS-App-Bundle (Signierung/Notarisierung)
+#
+# Generieren:  xcodegen generate   (oder ./scripts/gen-project.sh)
+# Das erzeugte VideoOverlay.xcodeproj ist git-ignored.
+name: VideoOverlay
+
+options:
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+
+# Lokales Swift-Package = vorhandenes Package.swift im Repo-Root.
+packages:
+  VideoOverlay:
+    path: .
+
+targets:
+  VideoOverlay:
+    type: application
+    platform: macOS
+    # App-Quellen aus dem SwiftPM-Executable-Ordner + Asset-Katalog.
+    sources:
+      - path: Sources/VideoOverlayApp
+      - path: App/Assets.xcassets
+    dependencies:
+      # Nur das Library-Produkt — die Executable aus Package.swift wird
+      # bewusst nicht gebaut (identische Quellen liegen schon im App-Target).
+      - package: VideoOverlay
+        product: VideoOverlayCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.julianmanke.videooverlay
+        PRODUCT_NAME: VideoOverlay
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
+        # Eigene, handgepflegte Dateien REFERENZIEREN (nicht von XcodeGen
+        # generieren lassen — der `info:`/`entitlements:`-Block würde unsere
+        # UTType-/DocType-Deklarationen überschreiben).
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/VideoOverlay.entitlements
+        # Hardened Runtime ist für die Notarisierung Pflicht (Developer ID).
+        ENABLE_HARDENED_RUNTIME: YES
+        # Sprachmodus an Package.swift (swift-tools 5.9 → Swift 5) angleichen,
+        # damit App-Target und `swift build` dieselbe Concurrency-Semantik haben.
+        SWIFT_VERSION: "5.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        COMBINE_HIDPI_IMAGES: YES
+        ENABLE_PREVIEWS: YES
+        # Signierung bleibt hier offen: lokal baut Xcode automatisch mit dem
+        # Development-Zertifikat; das Developer-ID-Release läuft über
+        # ./scripts/build-release.sh + docs/RELEASE.md (Notarisierung).

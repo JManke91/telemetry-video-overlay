@@ -7,7 +7,10 @@ let package = Package(
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "VideoOverlay", targets: ["VideoOverlayApp"]),
+        // Hinweis: Produktname == Targetname, damit er nicht mit dem
+        // gleichnamigen Xcode-App-Target (Phase 7) kollidiert. Lokaler Lauf:
+        // `swift run VideoOverlayApp`. Das auslieferbare .app baut Xcode.
+        .executable(name: "VideoOverlayApp", targets: ["VideoOverlayApp"]),
         .library(name: "VideoOverlayCore", targets: ["VideoOverlayCore"])
     ],
     dependencies: [
