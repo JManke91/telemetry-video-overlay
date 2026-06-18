@@ -43,8 +43,16 @@ final class ProjectViewModel {
     /// Aktuell geöffnetes Projektdokument (`.voproj`), falls vorhanden.
     var documentURL: URL?
 
-    /// Gewähltes Overlay-Preset (Phase 4, Claude-Design-HUD).
+    /// Gewähltes Overlay-Preset (Phase 4, Claude-Design-HUD). Treibt die Chrome
+    /// (Glas-Panel/Schatten) und — solange `customization` neutral ist — auch das
+    /// Layout (Preset-Vorlage). Ein reiner Stilwechsel überschreibt die
+    /// Anpassungen **nicht** mehr still (Phase 8.4); das explizite Verwerfen läuft
+    /// über `applyPreset(_:)` (mit Bestätigung in der UI).
     var selectedPreset: HUDPreset = .sportDynamic
+
+    /// Nutzer-Anpassungen des Overlays (Phase 8): Akzentfarbe, globale Größe,
+    /// Panel-Deckkraft (8.1) — später Layout/Positionen/Einheiten.
+    var customization: OverlayCustomization = .default
 
     /// Manueller Sync-Feinabgleich in Sekunden (Slider). Wird zum Auto-Offset addiert.
     var manualOffset: TimeInterval = 0
@@ -154,6 +162,125 @@ final class ProjectViewModel {
     /// Setzt den manuellen Feinabgleich zurück (Auto-Sync bleibt).
     func resetManualOffset() { manualOffset = 0 }
 
+    // MARK: - Tacho-Maximum (Phase 8.3)
+
+    /// Höchste im Track geführte Geschwindigkeit in km/h (nil ohne Track/Speed).
+    var trackMaxSpeedKMH: Double? {
+        guard let maxMPS = trackSamples.compactMap(\.speed).max() else { return nil }
+        return maxMPS * 3.6
+    }
+
+    /// Setzt das Tacho-Maximum auf das Ride-Maximum, aufgerundet auf den nächsten
+    /// 5er-Schritt und auf den Reglerbereich (20…300 km/h) geklemmt. So pegt die
+    /// Nadel beim Spitzenwert knapp unter dem Anschlag statt am Limit zu kleben.
+    func setSpeedMaxToTrackMax() {
+        guard let maxKMH = trackMaxSpeedKMH else { return }
+        let rounded = (maxKMH / 5).rounded(.up) * 5
+        customization.speedMaxKMH = min(max(rounded, 20), 300)
+    }
+
+    // MARK: - Layout-Editing (Phase 8.2b)
+
+    /// Materialisiert die Modul-Liste aus der aktiven Preset-Vorlage, falls der
+    /// Nutzer noch kein eigenes Layout hat. Danach trägt `customization.modules`
+    /// (Drag, Sichtbarkeit, Größe). Da die Vorlage exakt dem bisherigen Fallback
+    /// in `HUDOverlay` entspricht, ändert das Seeding nichts am Aussehen.
+    func seedModulesIfNeeded(isPortrait: Bool) {
+        guard customization.modules.isEmpty else { return }
+        customization.modules = selectedPreset.defaultCustomization(isPortrait: isPortrait).modules
+    }
+
+    /// Die aktuell wirksame Modul-Liste: das eigene Layout, sonst die
+    /// orientierungsabhängige Preset-Vorlage (= Fallback des `HUDOverlay`).
+    func effectiveModules(isPortrait: Bool) -> [ModuleConfig] {
+        customization.modules.isEmpty
+            ? selectedPreset.defaultCustomization(isPortrait: isPortrait).modules
+            : customization.modules
+    }
+
+    private func moduleIndex(of module: OverlayModule) -> Int? {
+        customization.modules.firstIndex { $0.module == module }
+    }
+
+    func isModuleVisible(_ module: OverlayModule, isPortrait: Bool) -> Bool {
+        effectiveModules(isPortrait: isPortrait).first { $0.module == module }?.isVisible ?? false
+    }
+
+    func moduleScale(_ module: OverlayModule, isPortrait: Bool) -> Double {
+        effectiveModules(isPortrait: isPortrait).first { $0.module == module }?.scale ?? 1
+    }
+
+    /// Schaltet die Sichtbarkeit eines Moduls. Ein bislang nicht im Layout
+    /// enthaltenes Modul (z. B. `speed` im „Data Dense"-Preset) wird beim
+    /// Einschalten hinzugefügt — an seiner Vorlagen-Position, sonst mittig.
+    func setModuleVisible(_ module: OverlayModule, _ visible: Bool, isPortrait: Bool) {
+        seedModulesIfNeeded(isPortrait: isPortrait)
+        if let i = moduleIndex(of: module) {
+            customization.modules[i].isVisible = visible
+        } else if visible {
+            let position = selectedPreset.defaultCustomization(isPortrait: isPortrait)
+                .modules.first { $0.module == module }?.position
+                ?? NormalizedPoint(x: 0.5, y: 0.5)
+            customization.modules.append(ModuleConfig(module: module, position: position))
+        }
+    }
+
+    func setModuleScale(_ module: OverlayModule, _ scale: Double, isPortrait: Bool) {
+        seedModulesIfNeeded(isPortrait: isPortrait)
+        guard let i = moduleIndex(of: module) else { return }
+        customization.modules[i].scale = scale
+    }
+
+    // MARK: - Preset-Vorlage & granulares Zurücksetzen (Phase 8.4)
+
+    /// Hat der Nutzer überhaupt etwas angepasst (≠ Preset-Default)?
+    var isCustomized: Bool { customization != .default }
+
+    /// Wendet ein Preset als **frische Vorlage** an: alle Anpassungen (Stil **und**
+    /// Layout) werden verworfen. Bewusst explizit statt stillem Überschreiben beim
+    /// Preset-Wechsel — die UI fragt vorher nach, falls Anpassungen bestehen.
+    func applyPreset(_ preset: HUDPreset) {
+        selectedPreset = preset
+        customization = .default
+    }
+
+    /// Nur die Stil-Felder (Akzent, globale Größe, Panel-Deckkraft, Einheiten,
+    /// Tacho-Max) auf die Preset-Defaults; das Layout (Positionen/Sichtbarkeit/
+    /// Größe je Modul) bleibt erhalten.
+    func resetStyle() {
+        customization.accent = nil
+        customization.globalScale = 1
+        customization.panelOpacity = nil
+        customization.speedMaxKMH = 60
+        customization.unitSystem = .metric
+    }
+
+    /// Nur das Layout zurück auf die Preset-Vorlage (leert `modules` → Fallback);
+    /// Stil-Overrides bleiben. Der Aufrufer re-seedet bei Bedarf (Editiermodus).
+    func resetLayout() {
+        customization.modules = []
+    }
+
+    /// Setzt ein einzelnes Modul (Position, Sichtbarkeit, Größe) auf seine
+    /// Preset-Vorlage zurück. Fehlt es in der Vorlage, landet es neutral mittig.
+    func resetModule(_ module: OverlayModule, isPortrait: Bool) {
+        seedModulesIfNeeded(isPortrait: isPortrait)
+        guard let i = moduleIndex(of: module) else { return }
+        if let templated = selectedPreset.defaultCustomization(isPortrait: isPortrait)
+            .modules.first(where: { $0.module == module }) {
+            customization.modules[i] = templated
+        } else {
+            customization.modules[i].position = NormalizedPoint(x: 0.5, y: 0.5)
+            customization.modules[i].scale = 1
+        }
+    }
+
+    /// Verwirft alle Anpassungen (Stil + Layout). Der Aufrufer re-seedet bei
+    /// Bedarf (Editiermodus).
+    func resetAll() {
+        customization = .default
+    }
+
     // MARK: - Projekt-Persistenz (Phase 6)
 
     /// Vorgeschlagener Dateiname für „Speichern unter …".
@@ -173,7 +300,8 @@ final class ProjectViewModel {
             video: video.map { ProjectFile.reference(for: $0.url) },
             telemetry: telemetryURL.map { ProjectFile.reference(for: $0) },
             manualOffset: manualOffset,
-            presetID: selectedPreset.rawValue
+            presetID: selectedPreset.rawValue,
+            customization: customization
         )
     }
 
@@ -212,6 +340,7 @@ final class ProjectViewModel {
         manualOffset = 0
         previewTime = 0
         selectedPreset = .sportDynamic
+        customization = .default
         importError = nil
         stage = .importStage
     }
@@ -220,6 +349,9 @@ final class ProjectViewModel {
     /// Nicht (mehr) auffindbare Dateien werden gesammelt gemeldet.
     private func apply(_ document: ProjectDocument) async {
         selectedPreset = HUDPreset(rawValue: document.presetID) ?? .sportDynamic
+        // v2-Dokumente bringen ihre Anpassungen mit; v1 (`nil`) startet neutral
+        // (= Seed aus dem Preset über den `HUDOverlay`-Fallback).
+        customization = document.customization ?? .default
         manualOffset = document.manualOffset
         previewTime = 0
 

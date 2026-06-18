@@ -9,7 +9,11 @@ import Foundation
 public struct ProjectDocument: Codable, Equatable, Sendable {
     /// Aktuelle Dateiformat-Version. Wird beim Laden geprüft, um künftige
     /// Migrationen zu erlauben.
-    public static let currentVersion = 1
+    ///
+    /// - v1: Dateien/Offset/Preset.
+    /// - v2 (Phase 8): zusätzlich optionales `customization`. v1-Dokumente
+    ///   dekodieren weiter (`customization == nil` ⇒ Seed aus Preset).
+    public static let currentVersion = 2
 
     /// Verweis auf eine importierte Datei. `bookmark` erlaubt das Wiederfinden
     /// auch nach Verschieben/Umbenennen; `path` ist der menschenlesbare
@@ -33,19 +37,24 @@ public struct ProjectDocument: Codable, Equatable, Sendable {
     public var manualOffset: TimeInterval
     /// Rohwert des gewählten HUD-Presets (App-seitig auf `HUDPreset` gemappt).
     public var presetID: String
+    /// Vom Nutzer angepasstes Overlay-Layout/-Styling (Phase 8). `nil` bei
+    /// v1-Dokumenten ⇒ App seedet aus dem Preset.
+    public var customization: OverlayCustomization?
 
     public init(
         version: Int = ProjectDocument.currentVersion,
         video: FileReference? = nil,
         telemetry: FileReference? = nil,
         manualOffset: TimeInterval = 0,
-        presetID: String
+        presetID: String,
+        customization: OverlayCustomization? = nil
     ) {
         self.version = version
         self.video = video
         self.telemetry = telemetry
         self.manualOffset = manualOffset
         self.presetID = presetID
+        self.customization = customization
     }
 }
 

@@ -96,15 +96,21 @@ struct SpeedGauge: View {
     enum Style { case arc, minimal, compact }
 
     let speed: Double?          // m/s
+    /// Tacho-Maximum, intern in km/h gehalten (anteilig, unabhängig vom System).
     let maxKMH: Double
     let theme: HUDTheme
     let scale: CGFloat
+    var units: UnitSystem = .metric
     var style: Style = .arc
     var diameter: CGFloat = 220
 
-    private var kmh: Double { (speed ?? 0) * 3.6 }
-    private var fraction: CGFloat { min(max(CGFloat(kmh / maxKMH), 0), 1) }
-    private var valueText: String { TelemetryFormat.speedKMH(speed) }
+    /// Der Füllanteil ist einheiten-unabhängig (Speed und Max skalieren beide
+    /// linear) → in km/h gerechnet stimmt der Bogen auch für die mph-Skala.
+    private var fraction: CGFloat {
+        min(max(CGFloat((speed ?? 0) * 3.6 / max(maxKMH, 0.0001)), 0), 1)
+    }
+    private var valueText: String { TelemetryFormat.speedValue(speed, units: units) }
+    private var unitLabel: String { units.speedUnitLabel }
 
     var body: some View {
         switch style {
@@ -151,7 +157,7 @@ struct SpeedGauge: View {
                     .font(.system(size: 56 * scale, weight: .bold, design: theme.valueDesign))
                     .monospacedDigit()
                     .foregroundStyle(theme.textPrimary)
-                Text("km/h")
+                Text(unitLabel)
                     .font(.system(size: 15 * scale, weight: .semibold))
                     .tracking(2 * scale)
                     .foregroundStyle(theme.textSecondary)
@@ -169,7 +175,7 @@ struct SpeedGauge: View {
                     .font(.system(size: 96 * scale, weight: .thin))
                     .monospacedDigit()
                     .foregroundStyle(theme.textPrimary)
-                Text("km/h")
+                Text(unitLabel)
                     .font(.system(size: 22 * scale, weight: .regular))
                     .foregroundStyle(theme.textSecondary)
             }
@@ -187,7 +193,7 @@ struct SpeedGauge: View {
                 .font(.system(size: 46 * scale, weight: .semibold, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(theme.textPrimary)
-            Text("km/h")
+            Text(unitLabel)
                 .font(.system(size: 13 * scale, weight: .medium, design: .monospaced))
                 .foregroundStyle(theme.textSecondary)
         }
@@ -239,6 +245,7 @@ struct DistancePanel: View {
     let total: Double?          // meters, full-track distance
     let theme: HUDTheme
     let scale: CGFloat
+    var units: UnitSystem = .metric
     var valueSize: CGFloat = 30
     var barWidth: CGFloat = 0   // 0 hides the progress bar
 
@@ -259,18 +266,18 @@ struct DistancePanel: View {
                     .foregroundStyle(theme.textSecondary)
             }
             HStack(alignment: .firstTextBaseline, spacing: 5 * scale) {
-                Text(TelemetryFormat.distanceKM(sample.distance))
+                Text(TelemetryFormat.distanceValue(sample.distance, units: units))
                     .font(.system(size: valueSize * scale, weight: .semibold, design: theme.valueDesign))
                     .monospacedDigit()
                     .foregroundStyle(theme.textPrimary)
                 Text("von")
                     .font(.system(size: valueSize * 0.36 * scale, weight: .medium))
                     .foregroundStyle(theme.textSecondary)
-                Text(TelemetryFormat.distanceKM(total))
+                Text(TelemetryFormat.distanceValue(total, units: units))
                     .font(.system(size: valueSize * 0.64 * scale, weight: .medium, design: theme.valueDesign))
                     .monospacedDigit()
                     .foregroundStyle(theme.textSecondary)
-                Text("km")
+                Text(units.distanceUnitLabel)
                     .font(.system(size: valueSize * 0.36 * scale, weight: .medium))
                     .foregroundStyle(theme.textSecondary)
             }
@@ -299,6 +306,7 @@ struct AltitudeProfilePanel: View {
     let availability: MetricAvailability
     let theme: HUDTheme
     let scale: CGFloat
+    var units: UnitSystem = .metric
     var profileSize: CGSize = .init(width: 300, height: 76)
 
     var body: some View {
@@ -307,11 +315,11 @@ struct AltitudeProfilePanel: View {
                 Image(systemName: "mountain.2.fill")
                     .font(.system(size: 13 * scale, weight: .bold))
                     .foregroundStyle(theme.accent)
-                Text(TelemetryFormat.altitudeM(sample.altitude))
+                Text(TelemetryFormat.altitudeValue(sample.altitude, units: units))
                     .font(.system(size: 30 * scale, weight: .semibold, design: theme.valueDesign))
                     .monospacedDigit()
                     .foregroundStyle(theme.textPrimary)
-                Text("m")
+                Text(units.altitudeUnitLabel)
                     .font(.system(size: 14 * scale, weight: .medium))
                     .foregroundStyle(theme.textSecondary)
                 if availability.grade {

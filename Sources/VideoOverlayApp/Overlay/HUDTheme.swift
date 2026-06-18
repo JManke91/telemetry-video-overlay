@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import VideoOverlayCore
 
 // Phase 4 — übernommen aus Claude Design ("SwiftUI-Hiking-App-Design",
 // Datei `swiftui/HUDTheme.swift`). Unverändert: keine Abhängigkeit auf das
@@ -15,6 +17,27 @@ extension Color {
             green: Double((hex >> 8)  & 0xFF) / 255,
             blue:  Double(hex & 0xFF) / 255,
             opacity: alpha)
+    }
+}
+
+// MARK: - Color ↔ RGBAColor (Core-Brücke, Phase 8)
+
+extension Color {
+    /// SwiftUI-`Color` aus dem Foundation-only `RGBAColor` (Core).
+    init(_ rgba: RGBAColor) {
+        self.init(.sRGB, red: rgba.r, green: rgba.g, blue: rgba.b, opacity: rgba.a)
+    }
+}
+
+extension RGBAColor {
+    /// `RGBAColor` aus einer SwiftUI-`Color` (über `NSColor`, sRGB-normiert).
+    init(_ color: Color) {
+        let ns = NSColor(color).usingColorSpace(.sRGB) ?? NSColor(color)
+        self.init(
+            r: Double(ns.redComponent),
+            g: Double(ns.greenComponent),
+            b: Double(ns.blueComponent),
+            a: Double(ns.alphaComponent))
     }
 }
 
@@ -87,6 +110,35 @@ enum HUDPreset: String, CaseIterable, Identifiable {
         case .sportDynamic: return .sportDynamic
         case .dataDense:    return .dataDense
         }
+    }
+
+    /// Panel-Deckkraft des Presets (Tint über dem Blur) — Anker für den
+    /// Inspector-Slider, solange der Nutzer keinen Override gesetzt hat.
+    var defaultPanelOpacity: Double {
+        switch self {
+        case .cleanMinimal: return 0.22
+        case .sportDynamic: return 0.42
+        case .dataDense:    return 0.55
+        }
+    }
+}
+
+// MARK: - Customization-Override (Phase 8)
+
+extension HUDTheme {
+    /// Preset-Theme mit den vom Nutzer gesetzten Stil-Overrides (Akzentfarbe,
+    /// Panel-Deckkraft). `nil`-Felder der `customization` bleiben beim
+    /// Preset-Default. Größe (`globalScale`) reicht `HUDOverlay` separat durch.
+    static func resolved(preset: HUDPreset, customization: OverlayCustomization) -> HUDTheme {
+        var theme = preset.theme
+        if let accent = customization.accent {
+            theme.accent = Color(accent)
+        }
+        if let opacity = customization.panelOpacity {
+            // Panel-Deckkraft = Deckkraft des dunklen Tints über dem Blur.
+            theme.panelFill = Color.black.opacity(min(max(opacity, 0), 1))
+        }
+        return theme
     }
 }
 

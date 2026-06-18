@@ -16,6 +16,7 @@ final class OverlayRasterizer {
     private let samples: [TelemetrySample]
     private let offset: TimeInterval
     private let preset: HUDPreset
+    private let customization: OverlayCustomization
     private let size: CGSize
     private let quantum: Double
 
@@ -38,6 +39,7 @@ final class OverlayRasterizer {
         track: TelemetryTrack,
         offset: TimeInterval,
         preset: HUDPreset,
+        customization: OverlayCustomization = .default,
         size: CGSize,
         quantum: Double = 0.1
     ) {
@@ -45,6 +47,7 @@ final class OverlayRasterizer {
         self.samples = track.samples
         self.offset = offset
         self.preset = preset
+        self.customization = customization
         self.size = size
         self.quantum = max(quantum, 1.0 / 240.0)
         self.firstTime = track.samples.first?.time ?? 0
@@ -81,7 +84,8 @@ final class OverlayRasterizer {
             track: samples,
             sample: sample,
             progress: progress,
-            preset: preset
+            preset: preset,
+            customization: customization
         )
         .frame(width: size.width, height: size.height)
 

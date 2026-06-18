@@ -137,7 +137,8 @@ struct ExportView: View {
             sourceURL: source,
             track: project.track,
             offset: project.sync.totalOffset,
-            preset: project.selectedPreset
+            preset: project.selectedPreset,
+            customization: project.customization
         )
     }
 

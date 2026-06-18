@@ -38,7 +38,8 @@ final class ExportController {
         sourceURL: URL,
         track: TelemetryTrack?,
         offset: TimeInterval,
-        preset: HUDPreset
+        preset: HUDPreset,
+        customization: OverlayCustomization
     ) {
         guard let outputURL = settings.outputURL else { return }
         guard !isExporting else { return }
@@ -60,6 +61,7 @@ final class ExportController {
                     track: track,
                     offset: offset,
                     preset: preset,
+                    customization: customization,
                     settings: settingsSnapshot
                 )
                 try await exporter.export(
@@ -97,11 +99,12 @@ final class ExportController {
         track: TelemetryTrack?,
         offset: TimeInterval,
         preset: HUDPreset,
+        customization: OverlayCustomization,
         settings: ExportSettings
     ) async -> OverlayRasterizer? {
         guard let track, !track.isEmpty else { return nil }
         let size = await Self.outputSize(for: sourceURL, resolution: settings.resolution)
-        return OverlayRasterizer(track: track, offset: offset, preset: preset, size: size)
+        return OverlayRasterizer(track: track, offset: offset, preset: preset, customization: customization, size: size)
     }
 
     private static func outputSize(

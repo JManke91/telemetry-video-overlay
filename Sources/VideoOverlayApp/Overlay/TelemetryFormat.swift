@@ -1,14 +1,19 @@
 import Foundation
+import VideoOverlayCore
 
 /// Zentrale Anzeige-Formatierung. Optionale Werte → "—".
 ///
 /// Phase 4: aus `ImportView.swift` hierher extrahiert und um die vom
-/// Claude-Design-HUD genutzten Helfer (`speedKMH`, `distanceKM`, `gradePct`,
-/// …) ergänzt. Zwei Stilfamilien teilen sich denselben Namespace:
+/// Claude-Design-HUD genutzten Helfer (`speedValue`, `distanceValue`,
+/// `gradePct`, …) ergänzt. Zwei Stilfamilien teilen sich denselben Namespace:
 /// - **Tabellen-Stil** (`speed`, `distance`, `meters`, `percent`, `int`):
 ///   Zahl + Einheit in einem String, für die Import-Übersicht.
-/// - **HUD-Stil** (`speedKMH`, `distanceKM`, `altitudeM`, `gradePct`, `whole`):
-///   nur die nackte Zahl, weil die HUD-Views die Einheit separat setzen.
+/// - **HUD-Stil** (`speedValue`, `distanceValue`, `altitudeValue`, `gradePct`,
+///   `whole`): nur die nackte Zahl, weil die HUD-Views die Einheit separat setzen.
+///
+/// Phase 8.3: Die HUD-Stil-Helfer rechnen über ein `UnitSystem` (Core) ins
+/// gewählte Anzeigesystem um (km/h↔mph, km↔mi, m↔ft). Die **Import-Tabelle
+/// bleibt bewusst metrisch** (Roh-Dateninspektion, unabhängig vom Overlay-Stil).
 enum TelemetryFormat {
     static let placeholder = "—"
 
@@ -37,24 +42,24 @@ enum TelemetryFormat {
 
     // MARK: HUD-Stil (nur die Zahl, Einheit setzt die View)
 
-    /// m/s → "km/h" string (no decimals).
-    static func speedKMH(_ ms: Double?) -> String {
+    /// m/s → Geschwindigkeit im gewählten System (km/h bzw. mph), keine Dezimalen.
+    static func speedValue(_ ms: Double?, units: UnitSystem = .metric) -> String {
         guard let ms else { return placeholder }
-        return String(format: "%.0f", ms * 3.6)
+        return String(format: "%.0f", units.speed(fromMPS: ms))
     }
-    /// meters → "km" string (one decimal).
-    static func distanceKM(_ m: Double?) -> String {
+    /// meters → Distanz im gewählten System (km bzw. mi), eine Dezimale.
+    static func distanceValue(_ m: Double?, units: UnitSystem = .metric) -> String {
         guard let m else { return placeholder }
-        return String(format: "%.1f", m / 1000)
+        return String(format: "%.1f", units.distance(fromMeters: m))
     }
-    /// "12.4 von 20.0" — current of total (km, one decimal).
-    static func distanceOfTotal(_ m: Double?, total: Double?) -> String {
-        "\(distanceKM(m)) von \(distanceKM(total))"
+    /// "12.4 von 20.0" — aktuell von gesamt (im gewählten System, eine Dezimale).
+    static func distanceOfTotal(_ m: Double?, total: Double?, units: UnitSystem = .metric) -> String {
+        "\(distanceValue(m, units: units)) von \(distanceValue(total, units: units))"
     }
-    /// meters of altitude (no decimals).
-    static func altitudeM(_ m: Double?) -> String {
+    /// meters → Höhe im gewählten System (m bzw. ft), keine Dezimalen.
+    static func altitudeValue(_ m: Double?, units: UnitSystem = .metric) -> String {
         guard let m else { return placeholder }
-        return String(format: "%.0f", m)
+        return String(format: "%.0f", units.altitude(fromMeters: m))
     }
     /// percent grade with explicit sign.
     static func gradePct(_ p: Double?) -> String {
