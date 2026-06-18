@@ -1,0 +1,258 @@
+import XCTest
+import CoreLocation
+@testable import VideoOverlayCore
+
+final class SignalCrossCorrelatorTests: XCTestCase {
+
+    // MARK: - Synthetische Signal-Helfer
+
+    /// Baut ein `MotionSignal` aus einer Funktion über `fs`-Hz-Abtastung.
+    private func makeSignal(
+        duration: TimeInterval,
+        fs: Double,
+        startTime: TimeInterval = 0,
+        _ f: (TimeInterval) -> Double
+    ) -> MotionSignal {
+        let n = Int(duration * fs)
+        let points = (0..<n).map { i -> MotionSignal.Point in
+            let t = Double(i) / fs
+            return MotionSignal.Point(t: startTime + t, value: f(t))
+        }
+        return MotionSignal(points: points)
+    }
+
+    /// Ein „eventreiches", **aperiodisches** Bewegungssignal: Summe von
+    /// Gauß-Glocken an festen (pseudo-zufälligen) Zeitpunkten — kontinuierlich
+    /// auswertbar und nicht-periodisch, also mit eindeutigem Korrelations-Peak
+    /// (wie reale Beschleunigungs-/Kurven-Events). Glockenbreiten ≥1,5 s, damit
+    /// auch eine 1-Hz-Abtastung die Form trägt.
+    private func eventfulValue(_ t: Double) -> Double {
+        let centers: [Double] = [3, 9.2, 14, 21.7, 30.1, 38.4, 45, 52.3, 60, 67.1, 73.5, 81, 88.8, 95.2, 103, 110.4]
+        var v = 0.0
+        for (i, c) in centers.enumerated() {
+            let h = [1.0, 0.7, -0.8][i % 3]
+            let w = 1.6 + Double(i % 4) * 0.4
+            let d = (t - c) / w
+            v += h * exp(-d * d)
+        }
+        return v
+    }
+
+    // MARK: - Lag-Rückgewinnung
+
+    func testRecoversKnownPositiveLag() {
+        let fs = 10.0
+        let trueOffset = 7.0   // referenzZeit = probeZeit + 7
+        // Probe(t) = signal(t); Referenz(t) = signal(t - trueOffset)
+        // → Referenz-Ereignis bei probeZeit + trueOffset.
+        let probe = makeSignal(duration: 120, fs: fs) { self.eventfulValue($0) }
+        let reference = makeSignal(duration: 120, fs: fs) { self.eventfulValue($0 - trueOffset) }
+
+        let result = SignalCrossCorrelator.estimateOffset(reference: reference, probe: probe)
+        let r = try! XCTUnwrap(result)
+        XCTAssertEqual(r.offset, trueOffset, accuracy: 0.15)
+        XCTAssertGreaterThan(r.confidence, 0.6)
+    }
+
+    func testRecoversKnownNegativeLag() {
+        let fs = 10.0
+        let trueOffset = -4.5
+        let probe = makeSignal(duration: 120, fs: fs) { self.eventfulValue($0) }
+        let reference = makeSignal(duration: 120, fs: fs) { self.eventfulValue($0 - trueOffset) }
+
+        let r = try! XCTUnwrap(SignalCrossCorrelator.estimateOffset(reference: reference, probe: probe))
+        XCTAssertEqual(r.offset, trueOffset, accuracy: 0.15)
+        XCTAssertGreaterThan(r.confidence, 0.6)
+    }
+
+    func testScaleInvariance() {
+        // Andere absolute Amplitude darf den Lag nicht verändern (z-Norm).
+        let fs = 10.0
+        let trueOffset = 3.0
+        let probe = makeSignal(duration: 100, fs: fs) { self.eventfulValue($0) }
+        let reference = makeSignal(duration: 100, fs: fs) { 50.0 * self.eventfulValue($0 - trueOffset) + 200 }
+
+        let r = try! XCTUnwrap(SignalCrossCorrelator.estimateOffset(reference: reference, probe: probe))
+        XCTAssertEqual(r.offset, trueOffset, accuracy: 0.2)
+    }
+
+    func testRecoversLagWithDifferentSampleRates() {
+        // Referenz ~1 Hz (Telemetrie), Probe ~6 Hz (Video-Flow).
+        let trueOffset = 5.0
+        let reference = makeSignal(duration: 120, fs: 1.0) { self.eventfulValue($0 - trueOffset) }
+        let probe = makeSignal(duration: 120, fs: 6.0) { self.eventfulValue($0) }
+
+        let r = try! XCTUnwrap(SignalCrossCorrelator.estimateOffset(reference: reference, probe: probe))
+        XCTAssertEqual(r.offset, trueOffset, accuracy: 0.3)
+    }
+
+    // MARK: - Konfidenz-Verhalten
+
+    func testNoiseHasLowConfidence() {
+        // Zwei unabhängige Pseudo-Zufallssignale → kein echter gemeinsamer Lag.
+        var seedA: UInt64 = 0x1234_5678
+        var seedB: UInt64 = 0x9876_5432
+        func rng(_ s: inout UInt64) -> Double {
+            s = s &* 6364136223846793005 &+ 1442695040888963407
+            return Double(s >> 11) / Double(1 << 53) * 2 - 1
+        }
+        let fs = 10.0
+        let reference = makeSignal(duration: 120, fs: fs) { _ in rng(&seedA) }
+        let probe = makeSignal(duration: 120, fs: fs) { _ in rng(&seedB) }
+
+        let r = try! XCTUnwrap(SignalCrossCorrelator.estimateOffset(reference: reference, probe: probe))
+        XCTAssertLessThan(r.confidence, 0.45)
+    }
+
+    func testConstantSignalReturnsNil() {
+        // Konstante Fahrt ohne Events → z-Norm scheitert → kein Ergebnis.
+        let fs = 10.0
+        let reference = makeSignal(duration: 60, fs: fs) { _ in 10.0 }
+        let probe = makeSignal(duration: 60, fs: fs) { _ in 3.0 }
+        XCTAssertNil(SignalCrossCorrelator.estimateOffset(reference: reference, probe: probe))
+    }
+
+    func testCleanSignalHasHigherConfidenceThanNoise() {
+        let fs = 10.0
+        let trueOffset = 2.0
+        let probe = makeSignal(duration: 120, fs: fs) { self.eventfulValue($0) }
+        let cleanRef = makeSignal(duration: 120, fs: fs) { self.eventfulValue($0 - trueOffset) }
+        let clean = try! XCTUnwrap(SignalCrossCorrelator.estimateOffset(reference: cleanRef, probe: probe))
+
+        var seed: UInt64 = 0xABCD
+        func rng() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Double(seed >> 11) / Double(1 << 53) * 2 - 1
+        }
+        let noiseRef = makeSignal(duration: 120, fs: fs) { _ in rng() }
+        let noise = try! XCTUnwrap(SignalCrossCorrelator.estimateOffset(reference: noiseRef, probe: probe))
+
+        XCTAssertGreaterThan(clean.confidence, noise.confidence)
+    }
+
+    // MARK: - Robustheit
+
+    func testTooShortOverlapReturnsNil() {
+        let fs = 10.0
+        let reference = makeSignal(duration: 1, fs: fs) { self.eventfulValue($0) }
+        let probe = makeSignal(duration: 1, fs: fs) { self.eventfulValue($0) }
+        let result = SignalCrossCorrelator.estimateOffset(
+            reference: reference, probe: probe,
+            options: .init(minOverlap: 30)
+        )
+        XCTAssertNil(result)
+    }
+
+    func testZeroOffsetForIdenticalSignals() {
+        let fs = 10.0
+        let s = makeSignal(duration: 90, fs: fs) { self.eventfulValue($0) }
+        let r = try! XCTUnwrap(SignalCrossCorrelator.estimateOffset(reference: s, probe: s))
+        XCTAssertEqual(r.offset, 0, accuracy: 0.05)
+        XCTAssertGreaterThan(r.confidence, 0.7)
+    }
+
+    // MARK: - Bausteine
+
+    func testZNormalizedHasZeroMeanUnitStd() {
+        let z = try! XCTUnwrap(SignalCrossCorrelator.zNormalized([1, 2, 3, 4, 5]))
+        let mean = z.reduce(0, +) / Double(z.count)
+        let variance = z.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(z.count)
+        XCTAssertEqual(mean, 0, accuracy: 1e-9)
+        XCTAssertEqual(variance.squareRoot(), 1, accuracy: 1e-9)
+    }
+
+    func testZNormalizedConstantIsNil() {
+        XCTAssertNil(SignalCrossCorrelator.zNormalized([7, 7, 7, 7]))
+    }
+
+    func testResampleLinearInterpolation() {
+        // Punkte bei t=0 (0) und t=1 (10) → bei 10 Hz lineare Rampe.
+        let signal = MotionSignal(points: [.init(t: 0, value: 0), .init(t: 1, value: 10)])
+        let out = SignalCrossCorrelator.resample(signal, dt: 0.1)
+        XCTAssertEqual(out.first ?? .nan, 0, accuracy: 1e-9)
+        XCTAssertEqual(out[5], 5, accuracy: 1e-9)
+        XCTAssertEqual(out.last ?? .nan, 10, accuracy: 1e-9)
+    }
+}
+
+final class MotionSignalTests: XCTestCase {
+
+    func testFromSkipsNilAndNormalizesTime() {
+        let raw: [(TimeInterval, Double?)] = [(100, nil), (101, 5), (102, nil), (103, 7)]
+        let signal = MotionSignal.from(raw)
+        XCTAssertEqual(signal.points.count, 2)
+        XCTAssertEqual(signal.points[0].t, 0, accuracy: 1e-9)   // erster gültiger Punkt → 0
+        XCTAssertEqual(signal.points[1].t, 2, accuracy: 1e-9)
+        XCTAssertEqual(signal.points[0].value, 5)
+    }
+
+    func testSpeedChannelFromTrack() {
+        let samples = (0..<5).map { TelemetrySample(time: TimeInterval($0), speed: Double($0)) }
+        let track = TelemetryTrack(samples: samples, startDate: Date())
+        let signal = MotionSignal.reference(from: track, channel: .speed)
+        XCTAssertEqual(signal.points.count, 5)
+        XCTAssertEqual(signal.points.map(\.value), [0, 1, 2, 3, 4])
+    }
+
+    func testAccelerationChannelMagnitude() {
+        // Speed steigt linear → |Beschleunigung| konstant 1 m/s² (Ränder inkl.).
+        let samples = (0..<6).map { TelemetrySample(time: TimeInterval($0), speed: Double($0)) }
+        let track = TelemetryTrack(samples: samples, startDate: Date())
+        let signal = MotionSignal.reference(from: track, channel: .acceleration)
+        XCTAssertFalse(signal.isEmpty)
+        for p in signal.points {
+            XCTAssertEqual(p.value, 1, accuracy: 1e-9)
+        }
+    }
+
+    func testTurnRateChannelDetectsCurve() {
+        // Erst geradeaus nach Osten, dann Knick nach Norden → Turn-Rate-Peak.
+        var coords: [CLLocationCoordinate2D] = []
+        for i in 0..<5 { coords.append(.init(latitude: 48.0, longitude: 11.0 + Double(i) * 0.001)) }
+        for i in 1..<5 { coords.append(.init(latitude: 48.0 + Double(i) * 0.001, longitude: 11.004)) }
+        let samples = coords.enumerated().map { TelemetrySample(time: TimeInterval($0.offset), coordinate: $0.element) }
+        let track = TelemetryTrack(samples: samples, startDate: Date())
+        let signal = MotionSignal.reference(from: track, channel: .turnRate)
+        XCTAssertFalse(signal.isEmpty)
+        // Irgendwo muss eine deutliche Kursänderung (~90°) auftreten.
+        XCTAssertGreaterThan(signal.points.map(\.value).max() ?? 0, 0.5)
+    }
+
+    func testEmptyChannelsForInsufficientData() {
+        let track = TelemetryTrack(samples: [TelemetrySample(time: 0)], startDate: Date())
+        XCTAssertTrue(MotionSignal.reference(from: track, channel: .speed).isEmpty)
+        XCTAssertTrue(MotionSignal.reference(from: track, channel: .acceleration).isEmpty)
+        XCTAssertTrue(MotionSignal.reference(from: track, channel: .turnRate).isEmpty)
+    }
+
+    func testBearingEastIsHalfPi() {
+        let a = CLLocationCoordinate2D(latitude: 0, longitude: 0)
+        let b = CLLocationCoordinate2D(latitude: 0, longitude: 1)
+        XCTAssertEqual(MotionSignal.bearing(a, b), .pi / 2, accuracy: 1e-6)
+    }
+
+    func testAngularDifferenceWraps() {
+        XCTAssertEqual(MotionSignal.angularDifference(3.0, -3.0), 2 * .pi - 6.0, accuracy: 1e-9)
+        XCTAssertEqual(MotionSignal.angularDifference(0, .pi / 2), .pi / 2, accuracy: 1e-9)
+    }
+}
+
+final class VideoSyncDetectedOffsetTests: XCTestCase {
+
+    func testDetectedOffsetOverridesAutoOffset() {
+        let sync = VideoSync(autoOffset: 30, manualOffset: 2, detectedOffset: -5, confidence: 0.9, source: .crossCorrelation)
+        XCTAssertEqual(sync.totalOffset, -3, accuracy: 1e-9)   // -5 + 2
+    }
+
+    func testFallsBackToAutoOffsetWithoutDetection() {
+        let sync = VideoSync(autoOffset: 30, manualOffset: -2.5)
+        XCTAssertEqual(sync.totalOffset, 27.5, accuracy: 1e-9)
+        XCTAssertEqual(sync.source, .timestamp)
+    }
+
+    func testConfidenceLevelThresholds() {
+        XCTAssertEqual(VideoSync.confidenceLevel(0.9), .high)
+        XCTAssertEqual(VideoSync.confidenceLevel(0.5), .medium)
+        XCTAssertEqual(VideoSync.confidenceLevel(0.1), .low)
+    }
+}

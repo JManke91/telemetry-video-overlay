@@ -10,6 +10,168 @@ Daten-Overlay → Export.
 
 ## Aktueller Stand / Nächster Schritt
 
+- **Stand (2026-06-18, Phase 9.1 Code abgeschlossen):** Der uhren-unabhängige
+  Kreuzkorrelations-Kern steht (Core, voll testbar). `swift build` +
+  `swift test` grün (**79 Tests**, +22 ggü. 8.4). Neue Dateien unter
+  `Sources/VideoOverlayCore/Sync/`:
+  1. **`MotionSignal.swift`** — 1-D-Bewegungssignal `[(t, value)]` mit relativer,
+     auf den ersten gültigen Punkt 0-normierter Zeitachse. Builder aus
+     `TelemetryTrack`: `speed` (m/s direkt), `acceleration` (|dv/dt|),
+     `turnRate` (|dΨ/dt| aus GPS-Headings via `bearing`/`angularDifference`).
+     `nil`-Werte werden übersprungen; zu wenige Daten → leeres Signal.
+  2. **`SignalCrossCorrelator.swift`** — rein/`Foundation`-only:
+     Resampling beider Signale auf ein gemeinsames `fs`-Hz-Gitter (Default 10 Hz)
+     → Bandpass als Differenz zweier gleitender Mittel (Detrend + Glättung,
+     0,1–2 Hz, **ohne FFT**) → z-Norm → normalisierte Kreuzkorrelation über
+     `±maxLag` (Default 120 s) → parabolische Sub-Sample-Verfeinerung → Konfidenz.
+     Konvention: `referenzZeit = probeZeit + offset` (= `telemetrieZeit =
+     videoTime + offset`). **Konfidenz** = `peak² · min(1, psr/3)` — die Peak-Höhe
+     treibt (Match-Güte z-normierter Signale), die **PSR straft nur kleine Werte**
+     (mehrdeutige/periodische Peaks); ein *hoher* PSR taugt nicht als Gütesignal,
+     weil das Lag-Maximum auch bei Rauschen mehrere σ über den Nebenmaxima liegt.
+  3. **`VideoSync`** erweitert: `detectedOffset`/`confidence`/`source`
+     (`Source`-Enum: `timestamp`/`gpsUTC`/`crossCorrelation`/`gpsPath`) +
+     `ConfidenceLevel`-Label. `totalOffset` = `(detectedOffset ?? autoOffset) +
+     manualOffset` (rückwärtskompatibel: ohne Detektion unverändert).
+  - **Test-Einsicht:** Sinus-Summen sind quasi-periodisch → mehrdeutige
+    Korrelations-Peaks (Aliasing). Die Tests nutzen daher **aperiodische**
+    Gauß-Glocken-Signale (kontinuierlich auswertbar, eindeutiger Peak), wie reale
+    Beschleunigungs-/Kurven-Events.
+- **Nächster Schritt:** **Phase 9.2** — `VideoMotionAnalyzer` (App, Vision/Frame-
+  Diff, Optical-Flow-Probe, off-main mit Fortschritt/Abbruch). **Fixture liegt vor**
+  (Nutzer, 2026-06-18): `Tests/VideoOverlayCoreTests/Fixtures/evening-ride.MOV`
+  (~70 MB) + zugehörige `evening-ride.gpx` (dieselbe Ausfahrt) für den
+  End-to-end-Test. **Noch nicht committet** (Video-Größe → Ablage-/LFS-Frage mit
+  dem Nutzer klären, bevor es ins Repo geht); 9.1 wurde ohne die Fixtures committet.
+
+- **Stand (2026-06-18, Phase 8.4 abgeschlossen & abgenommen):** Politur der
+  Customization-UX steht, manueller Test bestanden — **Phase 8.3 und 8.4 beide
+  abgenommen, damit Phase 8 (Anpassbare Overlays) vollständig.** `swift build` +
+  `swift test` grün (**57 Tests**, App-Schicht/UI).
+  1. **Preset = Vorlage mit Bestätigung** (offene Entscheidung (a) entschieden):
+     der stille Reset beim Preset-Wechsel (`selectedPreset.didSet`) ist entfernt;
+     `applyPreset(_:)` verwirft Anpassungen nur noch explizit. Der Editor-Picker
+     fragt per `confirmationDialog` nach, sobald `isCustomized`.
+  2. **Granulares Zurücksetzen**: Menü „Auf Preset zurücksetzen …" mit Nur-Stil /
+     Nur-Layout / Einzelmodul / Alles (`resetStyle`/`resetLayout`/`resetModule`/
+     `resetAll` im ViewModel; Layout-/Alles-Reset re-seedet im Editiermodus).
+  3. **Editiermodus-Onboarding**: `LayoutEditHint`-Banner (einmalig, `@AppStorage`)
+     über den Transport-Controls beim Betreten des Layout-Modus.
+- **Nächster Schritt:** **Phase 9** — robuste Auto-Synchronisation (zweiter
+  Sync-Mechanismus), voller Plan in `docs/AUTOSYNC.md`. MVP-Schnitt 9.1→9.2→9.3
+  (Kreuzkorrelations-Kern → Optical-Flow-Probe → UI). 9.2/9.3 brauchen ein echtes
+  Fixture-Video + GPX/FIT vom Nutzer.
+
+- **Stand (2026-06-18, Phase 8.3 Code abgeschlossen):** Einheiten (km/h↔mph,
+  km↔mi, m↔ft) + frei wählbares Tacho-Maximum stehen. `swift build` +
+  `swift test` grün (**57 Tests**, +5 ggü. 8.2b). **Phase 8.2b zwischenzeitlich
+  abgenommen** (Nutzer, 2026-06-18) → vollständig abgeschlossen.
+  1. **Core-Umrechnung** (`UnitSystem+Convert.swift`): reine SI→Anzeige-Mathematik
+     + Einheiten-Labels (Foundation-only, deterministisch testbar). Telemetrie
+     bleibt intern SI; nur die Anzeige rechnet um.
+  2. **App-Formatter** (`TelemetryFormat`): `speedValue`/`distanceValue`/
+     `distanceOfTotal`/`altitudeValue` nehmen `units:` und delegieren an Core.
+     **Import-Tabelle bleibt bewusst metrisch** (Roh-Daten; offene Entscheidung (b)
+     so geschnitten).
+  3. **HUD einheiten-aware:** `HUDOverlay` reicht `customization.unitSystem` +
+     `speedMaxKMH` an alle Module durch. `SpeedGauge` zeigt Wert + Label im
+     gewählten System und nutzt das Tacho-Max (statt fix 60); der Füllanteil ist
+     einheiten-unabhängig (km/h-Verhältnis) → Bogen/Ticks/Nadel stimmen auch mph.
+     `DistancePanel`/`AltitudeProfilePanel`/`MetricsGrid` ebenso.
+  4. **Inspector** (neue Sektion „Werte"): Einheiten-Picker + Tacho-Max-Stepper
+     (20…300 km/h, Schritt 10; **kanonisch km/h** beschriftet — mph-Skala wird
+     proportional gerechnet, kein Round-Trip-Drift im gespeicherten Wert).
+  - **Offen:** **Abnahme (manueller Test)** — Einheiten live in Preview **und**
+    Export; Tacho-Skala passt sich an.
+- **Nächster Schritt:** **Phase 8.3-Abnahme** durch den Nutzer, danach **Phase 8.4**
+  (Politur: Preset↔Customization-UX, granularer Reset, Editiermodus-Onboarding).
+
+- **Stand (2026-06-18, Phase 8.2b Code abgeschlossen):** Interaktiver
+  Layout-Editor steht. `swift build` + `swift test` grün (**52 Tests**, +2 ggü.
+  8.2a).
+  1. **Editiermodus (Toolbar-Toggle „square.dashed"):** Neue `LayoutEditLayer`
+     liegt im selben `ZStack` wie das `HUDOverlay` (identische Geometrie, eigener
+     `coordinateSpace`-Name) und zeigt pro **sichtbarem + verfügbarem** Modul ein
+     Capsule-Handle (Icon + Name) an dessen normiertem Mittelpunkt. Das HUD bleibt
+     `allowsHitTesting(false)`; nur diese Ebene nimmt Drags an, und nur im Modus.
+  2. **Drag → Position:** `DragGesture(minimumDistance: 0)` schreibt
+     `value.location / geo.size` (geklemmt 0…1) nach `customization.modules[i].
+     position` — gleiches Koordinatensystem wie das HUD → live WYSIWYG, Tap (0 px)
+     wählt nur aus. **Seeding beim Betreten des Editiermodus** (`seedModulesIfNeeded`):
+     leere `modules` werden aus der aktiven Preset-Vorlage (orientierungsabhängig)
+     materialisiert; Preset-Wechsel im Modus re-seedet sofort (sonst verschwinden
+     die Handles).
+  3. **Inspector erweitert** (`OverlayInspector`): Sektion **Layout** (Toggle
+     „Felder im Video positionieren", spiegelt den Toolbar-Modus) + Sektion
+     **Module** (alle 7 `OverlayModule` mit Checkbox-Sichtbarkeit, „scope"-Button
+     = auswählen & in den Modus springen; nie geführte Felder via
+     `MetricAvailability` ausgegraut) + **Größe je Modul** (Slider 50…200 % für das
+     gewählte Modul). „Auf Preset zurücksetzen" leert `customization` und re-seedet
+     im Modus.
+  4. **ViewModel-Helfer:** `seedModulesIfNeeded`/`effectiveModules`/
+     `isModuleVisible`/`moduleScale`/`setModuleVisible`/`setModuleScale` (alle
+     orientierungs-parametrisiert). Sichtbarkeit-Einschalten eines im Preset nicht
+     vorhandenen Moduls (z. B. `speed` bei „Data Dense") fügt es an seiner
+     Vorlagen-Position bzw. mittig hinzu. **Core-Tests** +2: Z-Order/Positionen
+     Codable-stabil; Einzel-Update isoliert.
+  - **Offen:** **Abnahme (manueller Test)** noch ausstehend — danach 8.2b
+    vollständig. Bekannte Kleinigkeit: Drag setzt den Modul-Mittelpunkt auf die
+    Cursor-Position (kein Greifpunkt-Offset) → minimaler Sprung beim Anfassen am
+    Handle-Rand; bewusst so (Plan: `location/size`).
+- **Nächster Schritt:** **Phase 8.2b-Abnahme** durch den Nutzer (frei ziehbar,
+  Export deckungsgleich, Größe/Sichtbarkeit pro Modul, `.voproj` speichert
+  Positionen, Quer/Hoch plausibel). Danach **Phase 8.3** (Einheiten + Tacho-Max).
+- **Stand (2026-06-18, Phase 8.2a Code abgeschlossen):** Layout ist jetzt
+  **daten-getrieben**. `swift build` + `swift test` grün (**50 Tests**, unverändert).
+  1. **`HUDOverlay` rendert aus einer Modul-Liste** statt aus drei hart codierten
+     Eck-Containern: `ForEach` über `modules` (Z-Order = Array-Reihenfolge),
+     jedes sichtbare/verfügbare Modul an `.position(x: p.x·B, y: p.y·H)`, Größe
+     `baseScale · globalScale · modulScale`. Dispatcher `moduleView(_:isPortrait:
+     theme:scale:)` hält die preset-/orientierungsabhängige Chrome (Glas-Panel vs.
+     `hudTextShadow`) + Größen an einer Stelle. Container `CleanMinimalHUD`/
+     `SportDynamicHUD`/`DataDenseHUD` **entfernt**; `denseGrid` → eigenständiges
+     `MetricsGrid` (Modul `metricsGrid`). `MetricAvailability.has(_:)` gatet pro Modul.
+  2. **`HUDPreset.defaultCustomization(isPortrait:)`** liefert die Preset-Vorlage:
+     normierte Mittelpunkte je Preset × Orientierung (aus den bisherigen Eck-/
+     Padding-Layouts geschätzt). `HUDOverlay` fällt darauf zurück, solange
+     `customization.modules` leer ist — `ProjectViewModel` seedet weiterhin
+     `.default` (leere `modules`), Stil-Overrides wirken wie gehabt. Persistenz/
+     ViewModel **unberührt** (8.2b füllt `modules` erst beim ersten Drag).
+- **Phase 8.2a abgenommen (2026-06-18):** Sicht-Abgleich bestanden (alle 3 Presets,
+  Quer + Hoch). **Vollständig abgeschlossen.**
+- **Nächster Schritt:** **Phase 8.2b** (Interaktion) — Editiermodus (Toolbar-Toggle)
+  mit Drag-Handles über dem `HUDOverlay` (das `allowsHitTesting(false)` hat),
+  `DragGesture` → `customization.modules[i].position` (normiert, geklemmt 0…1),
+  Modul-Auswahl + Pro-Modul-Inspector (Sichtbarkeit, Größe). **Beim ersten Drag
+  `customization.modules` aus der aktiven Preset-Vorlage seeden** (heute noch leer →
+  Fallback). Core-Tests: Template-Erzeugung deterministisch, Positionen Codable-stabil.
+- **Stand (2026-06-18, Phase 8.1 Code abgeschlossen):** Datenpfad + Stil-Anpassung
+  steht. `swift build` + `swift test` grün (**50 Tests**, +8 ggü. Phase 7).
+  1. **Core-Modell** `OverlayCustomization` (`Sources/VideoOverlayCore/Overlay/`):
+     `OverlayModule`/`RGBAColor`/`NormalizedPoint`/`ModuleConfig`/`UnitSystem` +
+     `OverlayCustomization` (alle `Codable`/`Sendable`) mit `.default`. `modules`
+     in 8.1 noch leer (Layout Preset-fest) — Positionen treibt erst 8.2.
+  2. **`.voproj`-Migration v1→v2:** `ProjectDocument.currentVersion = 2`, optionales
+     `customization`-Feld. v1-Dokumente laden weiter (`customization == nil`).
+  3. **Theme-Override:** `HUDTheme.resolved(preset:customization:)` (Akzent +
+     Panel-Deckkraft); `Color ↔ RGBAColor`-Brücke (`HUDTheme.swift`, `NSColor`).
+     `HUDOverlay` + Container-Structs nehmen `customization`/`theme` durch
+     (Container-Theme nicht mehr hart codiert), `scale · globalScale`.
+  4. **ViewModel/Export:** `ProjectViewModel.customization` (seedet bei
+     Preset-Wechsel via `didSet` neu), in `makeDocument`/`apply`/`newProject`;
+     `OverlayRasterizer`/`ExportController`/`ExportView` reichen es durch → Preview
+     und Export teilen sich dasselbe `HUDOverlay` (WYSIWYG).
+  5. **Inspector** in `EditorView` (`.inspector` + Toolbar-Toggle „paintbrush"):
+     ColorPicker (Akzent), Größe-Slider, Panel-Deckkraft-Slider, „Auf Preset
+     zurücksetzen".
+- **Phase 8.1 abgenommen (2026-06-18):** manueller Test bestanden. Dabei ein Bug
+  gefunden & gefixt — die Preview-`HUDOverlay` in `EditorView` bekam `customization`
+  nicht durchgereicht (fiel auf `.default` → Inspector wirkte nur im Export).
+  **Phase 8.1 damit vollständig abgeschlossen.**
+- **Nächster Schritt:** **Phase 8.2a** (Rendering aus Daten / Parität ohne
+  Interaktion) — `HUDPreset.defaultCustomization(isPortrait:)` + Modul-Dispatcher,
+  Container-HUDs entfallen. Danach 8.2b (Drag & Drop).
+  *(Context kann vor Beginn geleert werden — alle Schritte stehen unten.)*
 - **Stand (2026-06-18, Phase 7 Code/Setup abgeschlossen):** Auslieferungs-Setup steht,
   soweit ohne Apple-Zertifikat möglich. `swift build` + `swift test` grün (**42 Tests**),
   `xcodebuild … build` erzeugt ein korrektes `VideoOverlay.app` (Bundle-ID
@@ -409,9 +571,239 @@ struct TelemetryTrack {
 - [ ] **Verifizieren** auf **zweitem Mac** (Gatekeeper-frei, `.voproj`-Doppelklick,
       Icon, Über-Fenster) — blockiert auf notarisiertes Build (`docs/RELEASE.md` §4).
 
+### Phase 8 — Anpassbare Overlays (Nutzer-Customizing)
+
+> **Ziel:** Der Nutzer kann die Overlay-Module in der App selbst **positionieren
+> (freies Drag & Drop)**, **skalieren (global + pro Modul)** und ihre
+> **Akzentfarbe** wählen, dazu **Sichtbarkeit**, **Panel-Deckkraft/Blur**,
+> **Tacho-Maximum** und **Einheiten** (km/h↔mph, m↔ft). Löst den ursprünglichen
+> Backlog-Punkt „freier Overlay-Editor" ab.
+>
+> **Designentscheidungen (Nutzer, 2026-06-18):** freies Drag & Drop (statt
+> Ecken-Anker) + **alle vier** Extras (Sichtbarkeit, Panel-Deckkraft/Blur,
+> Pro-Modul-Größe, Tacho-Max + Einheiten).
+
+**Architektur-Leitidee:** Die heute hart codierten Eck-Layouts
+(`.anchored(corner, edge)` pro Preset in `HUDPresets.swift`) werden zu einem
+**daten-getriebenen Layout**. Presets werden zu **Vorlagen**, die eine
+`OverlayCustomization` erzeugen; `HUDOverlay` rendert daraus eine `ModuleConfig`-
+Liste (Z-Order = Array-Reihenfolge). Modell in `VideoOverlayCore`
+(Foundation-only, `Codable`, `Sendable`, normierte Positionen, Farben als
+RGBA-`Double`). Preview **und** Export teilen sich `HUDOverlay` → WYSIWYG bleibt.
+
+**Datenmodell (Core, neu — `Sources/VideoOverlayCore/Overlay/OverlayCustomization.swift`):**
+
+```swift
+public enum OverlayModule: String, Codable, CaseIterable, Sendable {
+    case speed, distance, map, altitudeProfile, performance, metricsGrid, time
+}
+public struct RGBAColor: Codable, Equatable, Sendable { public var r, g, b, a: Double }
+public struct NormalizedPoint: Codable, Equatable, Sendable { public var x, y: Double } // 0…1, Mittelpunkt
+public struct ModuleConfig: Codable, Equatable, Sendable {
+    public var module: OverlayModule
+    public var isVisible: Bool
+    public var position: NormalizedPoint
+    public var scale: Double               // Pro-Modul-Faktor (Default 1)
+}
+public enum UnitSystem: String, Codable, Sendable { case metric, imperial }
+public struct OverlayCustomization: Codable, Equatable, Sendable {
+    public var accent: RGBAColor?          // nil → Preset-Default
+    public var globalScale: Double         // Default 1
+    public var panelOpacity: Double?       // nil → Preset-Default
+    public var speedMaxKMH: Double         // Default 60
+    public var unitSystem: UnitSystem      // Default .metric
+    public var modules: [ModuleConfig]     // Reihenfolge = Z-Order
+}
+```
+
+Array statt Dictionary: sauberes JSON, stabile Sortierung, **Z-Order gratis**.
+**Effektive Sichtbarkeit** = `isVisible && MetricAvailability` (nie geführtes Feld
+bleibt aus). `metricsGrid` = Verbund-Modul (heutiges Data-Dense-Grid), `time`
+eigenständig.
+
+#### Phase 8.1 — Modell, Persistenz, Akzentfarbe, globale Größe, Panel-Deckkraft
+> Datenpfad (Core → ViewModel → Preview → Export → `.voproj`) mit kleiner
+> Oberfläche etablieren, **ohne** Layout-Refactor. Positionen bleiben hier noch
+> Preset-fest. **Aufwand mittel · Risiko gering.**
+- [x] Core-Modell `OverlayCustomization.swift` anlegen (Felder s. o.).
+      (`Sources/VideoOverlayCore/Overlay/OverlayCustomization.swift`: alle Typen
+      + `OverlayCustomization.default`.)
+- [x] `ProjectDocument`: `currentVersion = 2`; optionales `customization`-Feld;
+      v1-Dokumente dekodieren weiter (`nil` ⇒ Seed aus Preset). `version <=
+      currentVersion`-Gate bleibt gültig.
+- [x] `HUDTheme.resolved(preset:customization:)` (Akzent + Panel-Deckkraft-
+      Override); `Color ↔ RGBAColor`-Helfer (neben `Color(hex:)`, in `HUDTheme.swift`,
+      `import AppKit` für `NSColor`).
+- [x] `HUDOverlay`/Container nehmen `customization`, reichen abgeleitetes Theme +
+      `globalScale` durch (`scale · globalScale`). Layout noch Preset-fest.
+      (Container-Structs nehmen jetzt `theme` als Parameter statt hart codiert.)
+- [x] `ProjectViewModel`: `var customization` halten; bei `selectedPreset`-Setzen
+      aus Preset-Template seeden (`didSet` → `.default`); in
+      `makeDocument()`/`apply(_:)`/`newProject()`.
+- [x] Export: `OverlayRasterizer` + `ExportController.start(...)` + `ExportView`
+      um `customization` erweitern (Cache-Key unberührt — statisch je Export).
+- [x] Inspector-Grundgerüst in `EditorView` (`.inspector`, Toolbar-Toggle
+      „paintbrush"): ColorPicker (Akzent), Größe-Slider (0,6…1,6×),
+      Panel-Deckkraft-Slider (0…0,9), „Auf Preset zurücksetzen".
+- [x] **Tests (Core):** Codable-Round-Trip; `ProjectDocument` v2 Round-Trip;
+      v1-JSON → `customization == nil`; Defaults korrekt.
+      (`OverlayCustomizationTests` +6, `ProjectDocumentTests` +2 → **50 Tests** grün.)
+- [x] **Abnahme (manuell):** Farbe/Größe/Deckkraft live in Preview **und** Export;
+      `.voproj` erhält Einstellungen; alte v1-Projekte laden fehlerfrei.
+      **Bestanden (Nutzer, 2026-06-18.)** Beim Test ein Bug gefunden & gefixt: die
+      Preview-`HUDOverlay` in `EditorView` bekam `customization` nicht durchgereicht
+      (fiel auf `.default` zurück → Inspector wirkte nur im Export); behoben.
+
+#### Phase 8.2 — Layout-Refactor + Drag & Drop + Pro-Modul-Größe + Sichtbarkeit
+> Kern-Refactor. **Aufwand hoch · Risiko mittel.** Zwei Schritte:
+- **8.2a (Rendering aus Daten, Parität ohne Interaktion):** ✅ Code abgeschlossen
+      (2026-06-18). `swift build` + `swift test` grün (**50 Tests**, unverändert —
+      Layout ist App-Schicht/UI, keine neuen Core-Tests; die kommen in 8.2b).
+  - [x] `HUDPreset.defaultCustomization(isPortrait:)` — heutige Eck-Positionen als
+        normierte Mittelpunkte je Preset/Orientierung (Data-Dense: `metricsGrid`
+        sichtbar, diskrete `speed/distance/performance` nicht in der Vorlage).
+        (`HUDPresets.swift`, Extension auf `HUDPreset` → `defaultModules`.)
+  - [x] `HUDOverlay` rendert je sichtbares/verfügbares Modul (Z-Order = Array-
+        Reihenfolge) an `.position(x: p.x·B, y: p.y·H)` mit
+        `baseScale · globalScale · modulScale`; Dispatcher `moduleView(_:isPortrait:
+        theme:scale:)` zentralisiert die preset-/orientierungsabhängige Chrome
+        (Glas-Panel vs. Text-Schatten) + Größen. Container `CleanMinimalHUD`/
+        `SportDynamicHUD`/`DataDenseHUD` entfallen; `denseGrid` → eigenständiges
+        `MetricsGrid` (= Modul `metricsGrid`). `MetricAvailability.has(_:)` gatet
+        pro Modul. Leere `modules` ⇒ Fallback auf Preset-Vorlage (orientierungs-
+        abhängig); sobald 8.2b etwas anpasst, trägt `customization.modules`.
+  - [x] Sicht-Abgleich: Default-Customization ≈ heutiges Aussehen (Quer + Hoch).
+        **Bestanden (Nutzer, 2026-06-18)** — Layout in allen drei Presets und
+        beiden Orientierungen ok. Positionen sind aus den bisherigen Eck-/Padding-
+        Layouts geschätzte Mittelpunkte; in 8.2b per Drag feinjustierbar.
+        **Phase 8.2a damit vollständig abgeschlossen.**
+- **8.2b (Interaktion):** ✅ Code abgeschlossen (2026-06-18). `swift build` +
+      `swift test` grün (**52 Tests**, +2). Abnahme noch ausstehend.
+  - [x] Editiermodus (Toolbar-Toggle): Editier-Ebene (`LayoutEditLayer`) mit
+        Drag-Handles über dem `HUDOverlay` (das `allowsHitTesting(false)` hat),
+        nur im Editiermodus.
+  - [x] `DragGesture` → `customization.modules[i].position` normiert
+        (`location/geo.size`, geklemmt 0…1), gleiches Koordinatensystem wie das HUD
+        (eigener benannter `coordinateSpace`).
+  - [x] Modul-Auswahl + Inspector pro Modul: Sichtbarkeit-Toggle, Pro-Modul-Größe
+        (Slider 50…200 %). Modul-Liste mit Checkboxen über alle 7 `OverlayModule`
+        (auch ausgeblendete/nicht vorhandene erreichbar; Einschalten fügt hinzu).
+        Z-Order bleibt (Kür) Backlog.
+  - [x] Toggle für nie geführte Felder ausgegraut (`MetricAvailability.has`).
+  - [x] **Tests (Core):** Z-Order/Positionen stabil über Codable; Einzel-Position-
+        Update isoliert. (Template-Erzeugung ist App-Schicht → deterministisch per
+        reiner Funktion, ohne Zufall.)
+  - [x] **Abnahme:** frei ziehbar, Export deckungsgleich; Größe/Sichtbarkeit pro
+        Modul; `.voproj` speichert Positionen; Quer/Hoch plausibel.
+        **Bestanden (Nutzer, 2026-06-18). Phase 8.2b vollständig abgeschlossen.**
+
+#### Phase 8.3 — Einheiten (km/h↔mph, m↔ft) + Tacho-Maximum
+> Berührt alle Formatierungen → isoliert. **Aufwand mittel · Risiko gering.**
+> ✅ Code abgeschlossen (2026-06-18). `swift build` + `swift test` grün
+> (**57 Tests**, +5 ggü. 8.2b). Abnahme (manueller Test) noch ausstehend.
+- [x] `TelemetryFormat` um `UnitSystem`: Speed, Distanz, Höhe/Höhenprofil + Labels.
+      (Reine SI→Anzeige-Mathematik + Labels in **Core**:
+      `UnitSystem+Convert.swift` (`speed/distance/altitude(fromMPS/Meters:)`,
+      `speedMax(fromKMH:)`, `*UnitLabel`) → deterministisch testbar. App-Formatter
+      `TelemetryFormat.speedValue/distanceValue/distanceOfTotal/altitudeValue`
+      nehmen `units:` und delegieren an Core. **Import-Tabelle bleibt metrisch**
+      (Roh-Dateninspektion, Entscheidung (b)).)
+- [x] `SpeedGauge`: `maxKMH` aus `customization.speedMaxKMH` (statt fix 60);
+      Ticks/Bogen folgen; imperiale Skala in mph.
+      (Wert + Einheiten-Label aus `units`; Füllanteil bleibt einheiten-unabhängig
+      (km/h-Verhältnis) → Bogen/Ticks/Nadel stimmen auch für mph. `HUDOverlay`
+      reicht `customization.unitSystem`/`speedMaxKMH` an alle Module durch:
+      `DistancePanel`, `AltitudeProfilePanel`, `MetricsGrid` einheiten-aware.)
+- [x] Inspector: Einheiten-Picker, Tacho-Maximum-Stepper.
+      (Neue Sektion „Werte": Picker Metrisch/Imperial + Stepper 20…300 km/h,
+      Schritt 10. Tacho-Max wird **kanonisch in km/h** gehalten/beschriftet — die
+      mph-Skala rechnet die Anzeige proportional um, kein Round-Trip-Drift.
+      Zusatz (Nutzerwunsch): Button **„Auf Ride-Maximum"** setzt das Tacho-Max auf
+      die höchste Track-Geschwindigkeit, auf den nächsten 5er aufgerundet und auf
+      20…300 km/h geklemmt — `ProjectViewModel.trackMaxSpeedKMH`/
+      `setSpeedMaxToTrackMax()`.)
+- [x] **Tests:** Formatter-Umrechnung beide Systeme (deterministisch).
+      (`OverlayCustomizationTests` +5: Speed/Distanz/Höhe metrisch & imperial,
+      Labels, `speedMax`-Proportionalität.)
+- [x] **Abnahme:** Einheiten live in Preview + Export; Tacho-Skala passt sich an.
+      **Bestanden (Nutzer, 2026-06-18). Phase 8.3 vollständig abgeschlossen.**
+
+#### Phase 8.4 — Politur
+> **Aufwand gering–mittel · Risiko gering.** ✅ **Abgeschlossen & abgenommen
+> (Nutzer, 2026-06-18).** `swift build` + `swift test` grün (**57 Tests**,
+> unverändert — reine App-Schicht/UI).
+- [x] Preset ↔ Customization-UX geklärt (offene Entscheidung (a) entschieden:
+      **explizites „Vorlage anwenden" mit Bestätigung**). Der stille
+      `customization = .default`-`didSet` beim Preset-Wechsel ist **entfernt**;
+      `ProjectViewModel.applyPreset(_:)` verwirft Stil **und** Layout bewusst. Der
+      Editor-Picker (`presetSelection`-Binding) wendet bei neutralem Zustand sofort
+      an, bei vorhandenen Anpassungen erst nach `confirmationDialog`-Bestätigung
+      (sonst Revert, da das Binding `selectedPreset` bis dahin nicht ändert).
+      `isCustomized` (= `customization != .default`) steuert Dialog + Reset-Gate.
+- [x] Reset granular: Inspector-Sektion „Auf Preset zurücksetzen …" als **Menü**
+      mit Nur-Stil (`resetStyle`), Nur-Layout (`resetLayout`),
+      Einzelmodul (`resetModule`, nur bei Auswahl) und Alles (`resetAll`). Layout-/
+      Alles-Reset re-seedet im Editiermodus (sonst verschwinden die Handles).
+- [x] Onboarding-Hinweis für den Editiermodus (`LayoutEditHint`, analog
+      `OnboardingHints`): einmaliger, per „Verstanden" dauerhaft ausgeblendeter
+      Banner (`@AppStorage("hasSeenLayoutEditHint")`), erscheint beim Betreten des
+      Layout-Modus über den Transport-Controls.
+- [ ] (Kür) Undo/Redo, Snap-Hilfslinien, Z-Order-Controls. **Backlog** (bewusst
+      nicht im MVP-Schnitt von 8.4).
+
+**Persistenz/Migration:** `version` 1→2, `customization` optional (alte Projekte
+laden, `nil` ⇒ Seed aus Preset). Positionen normiert (auflösungs-/orientierungs-
+unabhängig). Farben RGBA-`Double` in Core.
+
+**Offene Entscheidungen:** (a) ~~Preset-Wechsel nach eigener Anpassung — stilles
+Re-Seeding (8.1/8.2) vs. explizites „Vorlage anwenden".~~ **Entschieden (8.4):
+explizites „Vorlage anwenden" mit Bestätigung** (`didSet`-Reset entfernt). (b)
+Import-Tabelle metrisch lassen oder Einheitensystem folgen (in 8.3 entscheiden).
+(c) Orientierungswechsel desselben Projekts: normierte Positionen gelten
+näherungsweise für beide; getrennte Positionssätze nur bei Bedarf (Backlog).
+
+### Phase 9 — Robuste Auto-Synchronisation (zweiter Sync-Mechanismus)
+
+> **Ziel:** Den heutigen Zeitstempel-Sync (Kamera-`creationDate` ↔ Telemetrie-
+> Start) um zuverlässigere, uhren-**un**abhängige Verfahren ergänzen, damit der
+> manuelle Slider in den meisten Fällen überflüssig wird. **Vollständiger Plan +
+> Recherche (Telemetry Overlay/Extractor, `imu_video_sync`, Archinisis u. a.):
+> `docs/AUTOSYNC.md`.**
+>
+> **Erkenntnis:** Marktführer „reparieren" keine Kamera-Uhr. Verlässlichkeit kommt
+> aus (a) **eingebetteter Kamera-Telemetrie** (gleiche Uhr/GPS-UTC) und/oder
+> (b) **Kreuzkorrelation** eines aus dem Video gewonnenen Bewegungssignals gegen
+> das Telemetrie-Signal. Gestuftes Modell: Tier 0 Zeitstempel (heute) → Tier 1
+> GPS-UTC → **Tier 2 Kreuzkorrelation (Kern, universell)** → Tier 3 GPS-Pfad.
+
+- [x] **9.1 Kreuzkorrelations-Kern (Core, testbar):** ✅ abgeschlossen
+      (2026-06-18). `MotionSignal` (Speed/`|accel|`/Turn-Rate-Builder aus
+      `TelemetryTrack`, relative 0-normierte Zeitachse, `nil`-tolerant) +
+      `SignalCrossCorrelator` (Resampling auf gemeinsames 10-Hz-Gitter →
+      Differenz-of-Moving-Averages-Bandpass → z-Norm → normalisierte
+      Kreuzkorrelation über `±maxLag` → parabolische Sub-Sample-Verfeinerung →
+      Konfidenz). `VideoSync` um `detectedOffset`/`confidence`/`source`
+      (`Source`-Enum Tier 0–3) + `ConfidenceLevel`-Label erweitert; `totalOffset`
+      nutzt `detectedOffset ?? autoOffset` als Basis (manueller Slider bleibt
+      additiver Override). Tests: synthetische **aperiodische** Signale (Gauß-
+      Glocken) gewinnen bekannten Lag ±0,15 s zurück (auch bei ungleichen Raten),
+      Skaleninvarianz, Rauschen/Konstantfahrt → niedrige Konfidenz/`nil`. **79
+      Tests** grün (+22 ggü. 8.4).
+- [ ] **9.2 Optical-Flow-Probe (App):** `VideoMotionAnalyzer` (Vision/Frame-Diff),
+      off-main mit Fortschritt/Abbruch → universeller Fallback ohne eingebettete
+      Metadaten. End-to-end gegen echtes Fixture-Video (Nutzer liefert Clip + GPX/FIT).
+- [ ] **9.3 UI & Abnahme:** „Auto-Sync"-Button mit Konfidenz, Slider-Snapping,
+      ehrliche Low-Confidence-Warnung. (MVP-Schnitt = **9.1→9.2→9.3**, deckt alle
+      Kameras ab, auch GPS-lose.)
+- [ ] **9.4 Eingebettete Kamera-Telemetrie (Tier 1, baut auf Backlog-GPMF):**
+      `EmbeddedTelemetryExtractor` (GoPro-GPMF zuerst) → GPS-UTC + IMU-Kanal;
+      liefert nebenbei Overlay-Daten ohne externe Datei.
+- [ ] **9.5 GPS-Pfad-Matching (Tier 3):** `GPSPathMatcher` sobald Kamera-GPS
+      vorhanden (aus 9.4) — höchste Verlässlichkeit.
+
 ### Backlog (nach MVP)
-- [ ] TCX-Support, GoPro-GPMF (Telemetrie aus Video extrahieren).
-- [ ] Freier Overlay-Editor (Drag&Drop-Platzierung, eigene Felder).
+- [ ] TCX-Support, GoPro-GPMF (Telemetrie aus Video extrahieren) — **wird durch
+      Phase 9.4 abgedeckt/vorgezogen**.
 - [ ] Weitere Felder: Temperatur, Laps, Gradient-Farbskala, Geschwindigkeitsverlauf.
 - [ ] Cross-Platform-Überlegung (nur falls je gewünscht).
 
@@ -560,6 +952,78 @@ struct TelemetryTrack {
   deckt die geforderten deterministischen Parser-Tests direkt ab. Trennung in Library
   (`VideoOverlayCore`, testbar, ohne UI) + Executable (`VideoOverlayApp`, SwiftUI). Bei
   Bedarf (Entitlements, App-Bundle, Notarisierung) später per Xcode-Projekt umhüllbar.
+
+- **2026-06-18** Phase 8 (geplant): **Positionierung = freies Drag & Drop**
+  (Nutzerwahl). Folge: Presets werden zu daten-getriebenen Vorlagen, `HUDOverlay`
+  rendert aus einer `ModuleConfig`-Liste (Z-Order = Array-Reihenfolge) statt aus
+  hart codierten Eck-Layouts.
+- **2026-06-18** Phase 8: **Customization-Modell in Core**, Farben als RGBA-`Double`,
+  Positionen **normiert (0…1)** — Foundation-only/deterministisch testbar,
+  WYSIWYG zwischen Preview und Export über das geteilte `HUDOverlay`.
+- **2026-06-18** Phase 8: **Phasenschnitt** — erst Datenpfad + Stil (8.1,
+  risikoarm: Modell, `.voproj`-v2-Migration, Export-Verkabelung, Akzentfarbe/Größe/
+  Deckkraft), dann der große Layout-Refactor + Interaktion (8.2) auf bereits
+  verifizierter Persistenz/Export-Basis.
+- **2026-06-18** Phase 8.1 (umgesetzt): **`customization` opt. in `ProjectDocument`,
+  Container nehmen `theme` als Parameter.** Statt das Container-Theme weiter hart zu
+  codieren (`HUDTheme.cleanMinimal` etc.) reicht `HUDOverlay` das via
+  `HUDTheme.resolved(preset:customization:)` abgeleitete Theme durch — minimaler
+  Eingriff, der den 8.2-Refactor (Dispatcher statt Container) vorbereitet.
+  Panel-Deckkraft mappt auf die Deckkraft des dunklen Tints über dem Blur
+  (`panelFill`), nicht auf das `Material` selbst (Blur bleibt erhalten).
+  **Preset-Wechsel seedet `customization` still neu** (`didSet` → `.default`,
+  offene Entscheidung (a) provisorisch im Sinne von 8.1/8.2); das explizite
+  „Vorlage anwenden" mit Bestätigung ist für 8.4 vorgemerkt. `RGBAColor ↔ Color`
+  über `NSColor(...).usingColorSpace(.sRGB)` (sRGB-normiert, kein Farbdrift).
+- **2026-06-18** Phase 8.3 (umgesetzt): **Einheiten-Mathematik in Core, Anzeige
+  rechnet zuletzt um.** Telemetrie bleibt intern SI (m/s, Meter); `UnitSystem`
+  bekommt reine, deterministisch testbare Umrechner + Labels in Core
+  (`UnitSystem+Convert.swift`), die App-Formatter und HUD-Views nutzen. **Offene
+  Entscheidung (b) entschieden:** Die **Import-Tabelle bleibt metrisch** (Roh-
+  Dateninspektion, unabhängig vom Overlay-Stil); das Einheitensystem wirkt nur im
+  Overlay (Preview + Export, geteiltes `HUDOverlay` → WYSIWYG). **Tacho-Maximum
+  kanonisch in km/h** gespeichert/beschriftet: der Gauge rechnet für die mph-Skala
+  proportional um (Füllanteil ist einheiten-unabhängig), so vermeidet der Stepper
+  Round-Trip-Rundungsdrift im persistierten `speedMaxKMH`.
+- **2026-06-18** Phase 8.4 (umgesetzt): **Preset = Vorlage, kein stilles
+  Überschreiben mehr.** Offene Entscheidung (a) zugunsten des empfohlenen
+  Modells entschieden: Der `selectedPreset.didSet`, der `customization` still auf
+  `.default` zurücksetzte (8.1/8.2-Provisorium), ist **entfernt**. Ein Preset ist
+  jetzt eine **Vorlage**: `applyPreset(_:)` verwirft Stil + Layout **explizit**;
+  der Editor-Picker fragt per `confirmationDialog` nach, sobald `isCustomized`
+  (sonst Revert über das Custom-Binding, das `selectedPreset` erst nach Bestätigung
+  setzt). **Granularer Reset** statt nur „alles": `resetStyle`/`resetLayout`/
+  `resetModule`/`resetAll` (Layout-/Alles-Reset re-seedet im Editiermodus, sonst
+  verschwinden die Drag-Handles bei leeren `modules`). Editiermodus-Onboarding als
+  `LayoutEditHint` (einmalig via `@AppStorage`, analog `OnboardingHints`). Alles
+  App-Schicht/UI → Testzahl unverändert (57).
+- **2026-06-18** Phase 9 (geplant, Recherche): **Zweiter Sync-Mechanismus =
+  gestuft (Zeitstempel → GPS-UTC → Kreuzkorrelation → GPS-Pfad).** Recherche der
+  Marktführer (Telemetry Overlay/Extractor, `imu_video_sync`, Archinisis) zeigt:
+  Verlässlichkeit kommt **nicht** aus Uhren-Korrektur, sondern aus eingebetteter
+  Kamera-Telemetrie (gleiche Uhr/GPS-UTC) bzw. **Kreuzkorrelation** zweier
+  Bewegungssignale (Video-Optical-Flow/IMU ↔ Telemetrie-Speed/Accel/Turn-Rate).
+  Entscheidung: **universellen Kreuzkorrelations-Kern zuerst** (rein/Core/testbar,
+  funktioniert mit jeder Kamera), eingebettete GPMF-Telemetrie als Ausbau. Voller
+  Plan: `docs/AUTOSYNC.md`.
+- **2026-06-18** Phase 9.1 (umgesetzt): **Bandpass ohne FFT** — als Differenz
+  zweier gleitender Mittel (`smooth(narrow) − smooth(wide)`). Deterministisch,
+  abhängigkeitsfrei und für die ~1-Hz-Telemetrie/~10-Hz-Video-Signale ausreichend;
+  der im AUTOSYNC-Plan erwähnte FFT-Pfad bleibt eine spätere Optimierung für sehr
+  lange Signale. **Konfidenz peak-getrieben, PSR nur als Straffaktor:** Messung an
+  synthetischen Signalen zeigte, dass der **PSR bei reinem Rauschen *höher*** liegt
+  als bei einem echten Treffer (das Maximum über ~2400 Lags ist konstruktionsbedingt
+  mehrere σ über den Nebenmaxima). Ein hoher PSR taugt daher **nicht** als
+  Gütesignal; die Peak-Höhe (für z-normierte Signale = Match-Güte) diskriminiert
+  sauber (Treffer ≈1 vs. Rauschen ≈0,46). Formel `peak² · min(1, psr/3)`: Quadrat
+  spreizt Treffer/Rauschen, der PSR-Gate zieht nur bei *kleinem* PSR (mehrdeutige/
+  periodische Peaks) ab. **Test-Signale aperiodisch** (Gauß-Glocken statt
+  Sinus-Summen), sonst aliasen quasi-periodische Signale auf falsche Lags.
+- **2026-06-18** Phase 9.1: **`totalOffset` = `(detectedOffset ?? autoOffset) +
+  manualOffset`.** Ein datenbasiert erkannter Versatz ersetzt den Zeitstempel-
+  `autoOffset` als Basis, der manuelle Slider bleibt **additiver Override**. Ohne
+  Detektion (`detectedOffset == nil`) ist das Verhalten unverändert → bestehende
+  Aufrufer/Tests bleiben gültig.
 
 ## Offene Fragen / Risiken
 
