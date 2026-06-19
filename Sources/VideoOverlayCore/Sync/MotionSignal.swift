@@ -26,8 +26,15 @@ public struct MotionSignal: Equatable, Sendable {
     /// Zeitlich aufsteigend sortierte Punkte (erster Punkt bei `t == 0`).
     public private(set) var points: [Point]
 
-    public init(points: [Point]) {
+    /// Absolute Zeit (Sekunden) des ersten Punkts **vor** der 0-Normierung —
+    /// der Wert, der von der Originalachse abgezogen wurde. Nötig, um aus einem
+    /// relativen Korrelations-Lag wieder einen **absoluten** Offset zu gewinnen
+    /// (siehe `AutoSyncCoordinator`). Direkt konstruierte Signale haben `0`.
+    public private(set) var startTime: TimeInterval
+
+    public init(points: [Point], startTime: TimeInterval = 0) {
         self.points = points.sorted { $0.t < $1.t }
+        self.startTime = startTime
     }
 
     public var isEmpty: Bool { points.isEmpty }
@@ -41,13 +48,13 @@ public struct MotionSignal: Equatable, Sendable {
     /// Baut ein Signal aus Roh-Paaren `(absoluteTime, value?)`. `nil`-Werte werden
     /// übersprungen; die Zeitachse wird auf den ersten **gültigen** Punkt
     /// nullnormiert.
-    static func from(_ raw: [(TimeInterval, Double?)]) -> MotionSignal {
+    public static func from(_ raw: [(TimeInterval, Double?)]) -> MotionSignal {
         let valid = raw.compactMap { (t, v) -> (TimeInterval, Double)? in
             guard let v, v.isFinite else { return nil }
             return (t, v)
         }
         guard let t0 = valid.first?.0 else { return MotionSignal(points: []) }
-        return MotionSignal(points: valid.map { Point(t: $0.0 - t0, value: $0.1) })
+        return MotionSignal(points: valid.map { Point(t: $0.0 - t0, value: $0.1) }, startTime: t0)
     }
 }
 

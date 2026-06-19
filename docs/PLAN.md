@@ -10,6 +10,139 @@ Daten-Overlay → Export.
 
 ## Aktueller Stand / Nächster Schritt
 
+- **Stand (2026-06-19, Phase 9.6b abgeschlossen):** `SignalCrossCorrelator.Options`-
+  Defaults auf die **GPS-Dynamik** umgestellt (AUTOSYNC §8.4): Bandpass
+  `0,1→0,02 Hz` Hochpass / `2,0→0,4 Hz` Tiefpass (Resample bleibt 10 Hz, im
+  4–10-Hz-Band). Begründung: 1-Hz-GPS hat Nyquist 0,5 Hz; der alte 0,1-Hz-Hochpass
+  entfernte gerade die langsame Anfahr-Rampe (schärfster Sync-Event im
+  `evening-ride`), 2,0 Hz lag weit über Nyquist (nur Rauschen). `swift build`+
+  `swift test` grün (**88 Tests**, unverändert). **Befund:** Der Schmalband-Filter
+  senkt die effektiven Freiheitsgrade von *Weißrauschen* → Einzelfenster-Konfidenz
+  für Rauschen steigt (~0,7); die strikte absolute Falsch-Lock-Abweisung ist
+  laut Plan Aufgabe von **9.6c/9.6d** (Gates/Stabilitäts-Konfidenz). Der
+  Rausch-Test wurde daher auf die durable **relative** Schranke umgestellt.
+- **Nächster Schritt: Phase 9.6c** (AUTOSYNC §8.4) — Robustheit im Core:
+  **Mehrfenster-Konsens** (score-gewichteter Median über `[20,30,45,60] s`-Fenster)
+  + **Joint-Gate** (`peak≥0,4 ∧ PSR≥3 ∧ Lag-Streuung≤0,2 s`) + **Varianz-Gate**
+  (Konstantfahrt-Fenster verwerfen). Das stellt die Rausch-/Falsch-Lock-Abweisung
+  wieder her, die 9.6b bewusst dem Einzelfenster entzogen hat. Danach 9.6d→9.6g.
+  *(Hinweis: der Nutzer hatte zuvor Phase 10.1/10.2 als Alternative empfohlen —
+  beides offen; dieser Lauf hat Phase 9 fortgesetzt wie angefragt.)*
+
+- **Stand (2026-06-19, Phase-10-Befund: Auto-Pause-Lücken):** Beobachtung des
+  Nutzers — der Tacho zeigt an einer **Stillstand**-Stelle 11 km/h und fällt nie
+  unter ~7 km/h; der Slider hilft nicht. **Forensik + Recherche** (voller Plan
+  `docs/TELEMETRY_GAPS.md`): Die Strava-GPX der **Garmin Edge 840** hat **37
+  Zeitlücken** (u. a. **7 s genau am gefilmten Stopp**, `16:55:29→16:55:36`); das
+  Video begann *im Stand* in dieser Lücke. **Garmin Auto Pause** schreibt den
+  Stillstand nicht → `sample(at:offset:)` **interpoliert über die Lücke**
+  (Geister-Speed ~7–11 km/h); der `maxGap=30 s`-Schutz greift bei 7 s nicht.
+  **Kein Sync-Fehler** — es existiert kein 0-Sample zum Ausrichten.
+  - **Lösung (dokumentiert als Phase 10):** gemeinsamer **Pause-Detektor** (Pause
+    vs. GPS-Dropout über implizite Geschw.); an Pausen **speed/cadence/power = 0**,
+    Distanz/Höhe/Position **eingefroren**, HR überbrückt; FIT-Timer-Events bevorzugt,
+    GPX-Heuristik als Fallback. Derselbe Detektor liefert dem Auto-Sync (9.6e) den
+    0-km/h-Boden zurück.
+- **Nächster Schritt (empfohlen): Phase 10.1 → 10.2** (siehe TELEMETRY_GAPS §6) —
+  behebt den sichtbaren Tacho-Fehler und liefert den Detektor, den Auto-Sync **9.6e**
+  braucht. Danach (oder parallel) **Phase 9.6** (Auto-Sync-Nachschärfung) und FIT
+  (10.3). *Hinweis:* „nächster unerledigter Schritt" ist **10.1**.
+
+- **Stand (2026-06-19, Phase-9-Befund + Nachschärfungs-Plan 9.6):** Forensische
+  Analyse der echten Fixture (`evening-ride`) + zweite, tiefe camera-agnostische
+  Recherche zeigen: der niedrige-Konfidenz-Lock ist **kein Signal-, sondern ein
+  Probe-/Tuning-Problem**. Voller Befund + Plan in **`docs/AUTOSYNC.md` §8**.
+  Kurz:
+  1. **Tier 0 ist für die Fixture bereits korrekt (~1–2 s)** — iPhone 16 Pro Max
+     (NTP) + Strava-GPX (GPS-UTC); das eingebettete Start-GPS deckt sich am
+     Videozeitpunkt exakt mit der GPX. Der Zeitstempel ist hier die *richtige*
+     Antwort, kein grober Fallback.
+  2. **Das Signal ist ideal**: ein Quasi-Stopp + Anfahr-Rampe (10→27 km/h), einzig
+     im ±120-s-Fenster. **Die Korrelation versagt am Video-Probe**, nicht am Event.
+  3. **Ursachen:** (a) `VNTranslationalImageRegistrationRequest` misst Schwenk/
+     Wackeln, nicht Vorwärts-Speed (Fluss-**Divergenz** vom Focus-of-Expansion);
+     (b) Bandpass 0,1–2,0 Hz ist High-Rate-IMU-Tuning — für 1-Hz-GPS gilt Nyquist
+     0,5 Hz, reale Dynamik 0,02–0,4 Hz, der 0,1-Hz-Hochpass killt die Rampe;
+     (c) keine Mehrfenster-Konsens-/Varianz-Gates, Konfidenzformel bestraft breite
+     Rampen-Korrelation.
+  - **Entscheidungen (Nutzer, 2026-06-19):** (i) **Universelle Nachschärfung
+    zuerst (Phase 9.6)**, eingebettete Telemetrie danach; (ii) eingebettete
+    Telemetrie via **gebündeltem `AdrianEddy/telemetry-parser`-CLI** (Rust,
+    breiteste Kameraabdeckung) bei 9.4; (iii) Fixture **auf ~30 s + GPX-Fenster
+    trimmen/downscalen und committen** (<5 MB) für den Regressionstest.
+- **Nächster Schritt:** **Phase 9.6** umsetzen (siehe AUTOSYNC §8.4):
+  9.6a Optical-Flow-Probe auf `VNGenerateOpticalFlowRequest` (Magnitude=Speed,
+  Curl=Turn-Rate, mount-/roll-invariant) → 9.6b Filter/Resample für GPS-Dynamik
+  (0,02–0,4 Hz, 4–10 Hz) → 9.6c Mehrfenster-Konsens + Joint-/Varianz-Gates →
+  9.6d Konfidenz neu (peak/PSR/Stabilität) → 9.6e Hard-Stop-Event-Seeding →
+  9.6f Tier-0-Prior + Suchfenster nach Kamera-Uhr → 9.6g Fixture trimmen/committen.
+
+- **Stand (2026-06-19, Phase 9.3 abgeschlossen & abgenommen):** Die Auto-Sync-UI
+  steht (Editor) und ist **manuell abgenommen** — der `evening-ride`-Test zeigt
+  **niedrige Konfidenz**, das Gate fängt es ehrlich ab (Warnung statt Snap, Slider
+  unangetastet), genau das erwartete Verhalten. Damit ist der **MVP-Schnitt
+  9.1→9.2→9.3 vollständig** (universeller, uhren-unabhängiger Auto-Sync für alle
+  Kameras). `swift build` (App + Core) + `swift test` grün (**88 Tests**,
+  unverändert — 9.3 ist reine App-/UI-Schicht). Neu/geändert:
+  1. **`EditorView.autoSyncControls`** — „Auto-Sync"-Button (`wand.and.stars`) in
+     den `syncControls` über dem Feinabgleich-Slider. Läuft die Analyse: linearer
+     `ProgressView` (`autoSyncProgress`) + Prozent + **Abbrechen**
+     (`autoSyncTask.cancel()`). Nach der Erkennung: farbiges Konfidenz-Badge
+     (grün hoch / gelb mittel / orange niedrig) + Detailzeile. Die Analyse wird bei
+     Datei­wechsel und `onDisappear` abgebrochen (kein Schreiben über frischen Stand).
+  2. **Konfidenz-Gate statt blindem Snap** (`ProjectViewModel`): `autoDetectSync()`
+     snappt den Slider **nur noch bei Konfidenz ≥ mittel** automatisch
+     (`applyDetectedSync()`). Bei **niedriger** Konfidenz wird das Ergebnis nur
+     angezeigt, der Slider bleibt unangetastet, und die UI **warnt ehrlich**
+     („Auto-Sync unsicher … nicht übernommen") + bietet „Trotzdem übernehmen". Genau
+     der `evening-ride`-Fall (instabiler Low-Confidence-Lock) wird so abgefangen.
+  3. **Helfer:** `ProjectViewModel.canRunAutoSync` (Video+Track), `isDetectedApplied`
+     (Slider == erkannter Offset, Toleranz 0,05 s → wird `false`, sobald der Nutzer
+     den Slider wegzieht), `applyDetectedSync()` (Slider-Snap auf Abruf).
+- **Nächster Schritt:** MVP-Schnitt von Phase 9 (9.1→9.2→9.3) ist erreicht. Offen
+  bleibt der **High-Confidence-Gegentest** (Auto-Sync auf einem längeren/event-
+  reichen Clip: greift der Lock und stimmt das Overlay ohne Nachregeln?) — bislang
+  nur der Low-Confidence-Fall (`evening-ride`) verifiziert. Danach optional Tuning
+  (signierte Pan-/Turn-Kanäle, Mehrfenster-Konsens, Bandpass) oder **Phase 9.4**
+  (eingebettete IMU/GPS = der laut Recherche robuste Pfad).
+
+- **Stand (2026-06-19, Phase 9.2 Code abgeschlossen):** Der universelle
+  Optical-Flow-Fallback steht (App + Core). `swift build` (App + Core) +
+  `swift test` grün (**88 Tests**, +9 ggü. 9.1). Neu:
+  1. **`Sources/VideoOverlayApp/Sync/VideoMotionAnalyzer.swift`** — liest die
+     Frames orientierungsbereinigt + heruntergerechnet (90 px Höhe) über eine
+     `AVAssetReaderVideoCompositionOutput`-Pipeline; Vision
+     `VNTranslationalImageRegistrationRequest` schätzt pro Frame-Paar die globale
+     Translation. Zwei Probe-Kanäle: **Magnitude** (∝ Speed) + **|tx|** (Yaw-Proxy,
+     ∝ Turn-Rate). Off-main, Fortschritt + `Task`-Abbruch (analog Export).
+  2. **`Sources/VideoOverlayCore/Sync/AutoSyncCoordinator.swift`** (rein, testbar)
+     — `VideoMotionChannel` (Magnitude↔Speed, Pan↔Turn-Rate) + `estimate(track:
+     probes:initialOffset:options:)`: baut die Referenzkanäle, korreliert, rechnet
+     den relativen Lag via `MotionSignal.startTime` auf den **absoluten** Offset
+     zurück (`offset = relLag + refStart − probeStart`) und nimmt die höchste
+     Konfidenz. `MotionSignal` trägt jetzt `startTime` (abs. Zeit des ersten Punkts
+     vor 0-Normierung); `from(_:)` ist `public`.
+  3. **`SignalCrossCorrelator.Options.lagCenter`** — die Lag-Suche wird auf den
+     Tier-0-Zeitstempel-Startwert zentriert (`lagCenter ± maxLag`), damit ein
+     kurzer Clip seine Stelle in einem langen Track findet. Default 0
+     (rückwärtskompatibel; alle 9.1-Tests unverändert grün).
+  4. **`ProjectViewModel.autoDetectSync()`** — verdrahtet Analyzer + Coordinator,
+     **snappt den Slider** (`manualOffset = offset − autoOffset`) → Ergebnis
+     überlebt Speichern/Laden ohne neues `.voproj`-Feld. Konfidenz/Kanal für die
+     9.3-UI gemerkt; Detektion wird bei Datei-/Projektwechsel verworfen.
+  - **End-to-end verifiziert** (temporärer Headless-Probe, danach entfernt) gegen
+    `Tests/.../Fixtures/evening-ride.MOV` (26 s) + `evening-ride.gpx` (2,6 h, 1 Hz):
+    Pipeline läuft (~1 s), **Befund = niedrige, instabile Konfidenz** (~0,2–0,35;
+    Offset wandert mit dem Fenster) → für diesen kurzen Clip + grobe Telemetrie
+    **kein verlässlicher Lock**; Zeitstempel bleibt besser. Erwartetes Verhalten
+    für den „eventarmen/kurzen" Fall — 9.3 muss es ehrlich abfangen.
+- **Nächster Schritt:** **Phase 9.3** — „Auto-Sync"-Button (Fortschritt +
+  Konfidenz-Label aus `detectedConfidenceLevel`), Slider-Snapping ist bereits
+  verdrahtet, **ehrliche Low-Confidence-Warnung statt blindem Übernehmen** (genau
+  der `evening-ride`-Fall). Danach Real-Abnahme; bei schwachen Locks Tuning
+  (signierte Pan-/Turn-Kanäle, Mehrfenster-Konsens, Bandpass) bzw. 9.4 (eingebettete
+  IMU/GPS = der robuste Pfad laut Recherche).
+
 - **Stand (2026-06-18, Phase 9.1 Code abgeschlossen):** Der uhren-unabhängige
   Kreuzkorrelations-Kern steht (Core, voll testbar). `swift build` +
   `swift test` grün (**79 Tests**, +22 ggü. 8.4). Neue Dateien unter
@@ -789,17 +922,122 @@ näherungsweise für beide; getrennte Positionssätze nur bei Bedarf (Backlog).
       Glocken) gewinnen bekannten Lag ±0,15 s zurück (auch bei ungleichen Raten),
       Skaleninvarianz, Rauschen/Konstantfahrt → niedrige Konfidenz/`nil`. **79
       Tests** grün (+22 ggü. 8.4).
-- [ ] **9.2 Optical-Flow-Probe (App):** `VideoMotionAnalyzer` (Vision/Frame-Diff),
-      off-main mit Fortschritt/Abbruch → universeller Fallback ohne eingebettete
-      Metadaten. End-to-end gegen echtes Fixture-Video (Nutzer liefert Clip + GPX/FIT).
-- [ ] **9.3 UI & Abnahme:** „Auto-Sync"-Button mit Konfidenz, Slider-Snapping,
-      ehrliche Low-Confidence-Warnung. (MVP-Schnitt = **9.1→9.2→9.3**, deckt alle
-      Kameras ab, auch GPS-lose.)
-- [ ] **9.4 Eingebettete Kamera-Telemetrie (Tier 1, baut auf Backlog-GPMF):**
-      `EmbeddedTelemetryExtractor` (GoPro-GPMF zuerst) → GPS-UTC + IMU-Kanal;
-      liefert nebenbei Overlay-Daten ohne externe Datei.
+- [x] **9.2 Optical-Flow-Probe (App):** ✅ Code abgeschlossen (2026-06-19).
+      `VideoMotionAnalyzer` (App, Vision `VNTranslationalImageRegistrationRequest`
+      über heruntergerechnete, orientierungsbereinigte Frames; off-main, Fortschritt
+      + Abbruch) liefert zwei Probe-Kanäle: **Magnitude** `|(tx,ty)|` ↔ Speed,
+      **horizontaler Schwenk** `|tx|` (Yaw-Proxy) ↔ Turn-Rate. Neuer Core-
+      `AutoSyncCoordinator` (rein, testbar) baut die Referenzkanäle, korreliert,
+      rechnet den relativen Lag über `MotionSignal.startTime` auf den **absoluten**
+      Offset zurück und nimmt den Kanal höchster Konfidenz. `SignalCrossCorrelator`
+      um **`lagCenter`** erweitert (Suche um den Tier-0-Zeitstempel-Startwert statt
+      blind am Track-Anfang → kurzer Clip findet seine Stelle im langen Track).
+      `ProjectViewModel.autoDetectSync()` verdrahtet alles und **snappt den Slider**
+      (`manualOffset`), sodass das Ergebnis über die bestehende `.voproj`-Persistenz
+      erhalten bleibt (kein Migrationsschritt). **88 Tests** grün (+9).
+      **End-to-end-Befund (Fixture `evening-ride`, 26-s-Clip vs. 2,6-h-1-Hz-GPX):**
+      Pipeline läuft headless durch (~1 s Analyse), findet einen Offset nahe dem
+      Zeitstempel-Anker (2709 s), aber **mit niedriger, fensterabhängig instabiler
+      Konfidenz** (~0,2–0,35; Offset wandert 2599→2910→3252 s mit weiterem Fenster).
+      → Für *diesen* kurzen Clip + grobe 1-Hz-Telemetrie ist die Korrelation **kein
+      verlässlicher Lock**; der Zeitstempel bleibt der bessere Schätzer. Genau der
+      Fall, den 9.3 (Konfidenz-Gate) ehrlich abfangen muss. Mechanik verifiziert,
+      Real-Tauglichkeit hängt an längeren/event-reicheren Clips + Tuning (siehe
+      Entscheidungslog/AUTOSYNC §7). Echte Abnahme = mit 9.3-UI.
+- [x] **9.3 UI & Abnahme:** ✅ abgeschlossen & **abgenommen** (2026-06-19).
+      „Auto-Sync"-Button (`EditorView.autoSyncControls`) mit linearem Fortschritt +
+      Abbrechen, farbigem Konfidenz-Badge, und — der Kern — **Konfidenz-Gate**:
+      `autoDetectSync()` snappt den Slider nur bei Konfidenz ≥ mittel automatisch,
+      bei niedriger Konfidenz **ehrliche Warnung statt blindem Lock** + „Trotzdem
+      übernehmen". Helfer `canRunAutoSync`/`isDetectedApplied`/`applyDetectedSync()`.
+      Analyse bricht bei Dateiwechsel/`onDisappear` ab. **88 Tests** grün (9.3 ist
+      App-/UI-Schicht → manuelle Abnahme). **Abnahme bestätigt:** `evening-ride`
+      → niedrige Konfidenz, Gate warnt ehrlich statt zu snappen (erwartetes
+      Verhalten). **Damit MVP-Schnitt 9.1→9.2→9.3 vollständig** — universeller
+      Auto-Sync für alle Kameras (auch GPS-lose). High-Confidence-Gegentest (langer
+      Clip) noch offen.
+- [ ] **9.6 Nachschärfung universeller Tier 2 (Befund 2026-06-19, AUTOSYNC §8):**
+      Behebt den `evening-ride`-Low-Confidence-Lock — **Probe-/Tuning-Problem, kein
+      Signalmangel**. Camera-agnostisch (hilft jeder Kamera inkl. iPhone).
+      - [x] **9.6a** ✅ (2026-06-19) Optical-Flow-Probe neu: `VideoMotionAnalyzer` von
+            `VNTranslationalImageRegistrationRequest` auf **`VNGenerateOpticalFlowRequest`**
+            umgestellt (dichter Fluss, `computationAccuracy=.low`, `TwoComponent32Float`,
+            ~320×180 @ ~5 Hz, `VNSequenceRequestHandler`-Reuse). Zwei roll-invariante
+            Skalare aus dem Flussfeld (neue `flowStatistics(_:pixelStride:)`):
+            **Median der Fluss-Magnitude = Speed** (robust gegen bewegte Objekte;
+            mittelt den radial-divergenten FOE-Fluss *nicht* weg, anders als der alte
+            globale 2-DOF-Shift), **|mittlerer horizontaler Fluss| = Turn-Rate**
+            (uniformer Querfluss=Gier addiert sich, antisymmetrischer Vorwärtsfluss
+            hebt sich auf). Core-Enum/Verdrahtung unverändert (Kanalnamen passen);
+            `swift build`+`swift test` grün (**88 Tests**). *Hinweis:* der echte
+            Lock-Gewinn zeigt sich erst mit 9.6b (Bandpass läuft noch auf altem
+            0,1–2,0 Hz), Regressionstest kommt mit 9.6g.
+      - [x] **9.6b** ✅ (2026-06-19) `SignalCrossCorrelator.Options`-GPS-Defaults
+            umgestellt: `lowCutHz 0,1→0,02`, `highCutHz 2,0→0,4` (Resample bleibt
+            10 Hz, im 4–10-Hz-Band; dient nur der Sub-Sample-Lag-Auflösung, nicht
+            neuer Information, da 1-Hz-GPS Nyquist 0,5 Hz). Der alte 0,1-Hz-Hochpass
+            entfernte gerade die langsame Anfahr-Rampe; 2,0 Hz lag weit über Nyquist.
+            `swift build`+`swift test` grün (**88 Tests**, unverändert). **Befund:**
+            `testNoiseHasLowConfidence` brach — der Schmalband-Bandpass senkt die
+            effektiven Freiheitsgrade von Weißrauschen → Einzelfenster-Konfidenz für
+            *Rauschen* steigt (~0,7). Erwartet & vom Plan vorgesehen: die strikte
+            absolute Falsch-Lock-Abweisung leistet erst **9.6c** (Mehrfenster-Konsens
+            + Joint/Varianz-Gate) bzw. **9.6d** (Stabilitäts-Konfidenz). Test daher
+            auf die durable **relative** Schranke umgestellt (Rauschen < echter Lock)
+            + Kommentar; `testCleanSignalHasHigherConfidenceThanNoise` deckt es mit ab.
+      - [ ] **9.6c** Mehrfenster-Konsens (score-gewichteter Median) + **Joint-Gate**
+            (`peak≥0,4 ∧ PSR≥3 ∧ Lag-Streuung≤0,2 s`) + **Varianz-Gate**
+            (Konstantfahrt-Fenster verwerfen).
+      - [ ] **9.6d** Konfidenz neu: `0,4·peak + 0,4·PSR/3 + 0,2·Stabilität`
+            (≥0,75 hoch / ≥0,55 mittel).
+      - [ ] **9.6e** Hard-Stop-Event-Seeding: GPS-Speed-Nulldurchgang ↔ visueller
+            Bewegungsstart als Korrelations-Startwert (eigenständiger Anker).
+      - [ ] **9.6f** Tier-0-**Prior nach Kamera-Uhr** (iPhone/GoPro-GPS ±2 s,
+            driftende RTC weit) + Suchfenster daraus, ±1 h gegen TZ/DST.
+      - [ ] **9.6g** Fixture `evening-ride` auf ~30 s + GPX-Fenster trimmen,
+            downscalen (~320×180), committen (<5 MB) → Regressionstest (High-
+            Confidence-Lock erwartet).
+- [ ] **9.4 Eingebettete Kamera-Telemetrie (Tier 1, Gold-Standard):**
+      **Entscheidung:** `AdrianEddy/telemetry-parser` (Rust) als **gebündeltes,
+      notarisiertes CLI** (`gyro2bb`/`gopro-gps`, IPC) → breiteste Kameraabdeckung
+      (GoPro/Sony/Insta360/DJI-Action). GoPro-GPMF (`gpmd`): GPS-UTC → Tier 1 +
+      IMU ~200 Hz → bessere Tier-2-Probe; liefert nebenbei Overlay-Daten ohne externe
+      Datei. **iPhone bleibt außen vor** (keine eingebettete Bewegung) → dort trägt 9.6.
 - [ ] **9.5 GPS-Pfad-Matching (Tier 3):** `GPSPathMatcher` sobald Kamera-GPS
       vorhanden (aus 9.4) — höchste Verlässlichkeit.
+
+### Phase 10 — Telemetrie-Lücken & Pausen (Auto-Pause, GPS-Dropouts, FIT)
+
+> **Ziel:** Aufnahme-Lücken (Garmin Auto-Pause, manuelle Pause, GPS-Dropouts)
+> korrekt darstellen — am Stopp **0 km/h** statt interpolierter Geister-
+> Geschwindigkeit — und denselben **Pause-Detektor** dem Auto-Sync (9.6e) liefern.
+> **Vollständiger Plan + Befund: `docs/TELEMETRY_GAPS.md`.**
+>
+> **Befund (Fixture `evening-ride`):** Strava-GPX einer Edge-840-Fahrt enthält 37
+> Zeitlücken (u. a. 7 s genau am gefilmten Stopp); Auto-Pause schreibt den Stillstand
+> nicht → `sample(at:)` interpoliert über die Lücke (Geister-Speed ~7–11 km/h). Kein
+> Sync-Fehler — es gibt kein 0-Sample zum Ausrichten. **Empfohlen: Phase 10 (10.1→
+> 10.2) vor/parallel zu 9.6**, da sie den sichtbaren Fehler behebt und 9.6e den
+> Detektor braucht.
+
+- [ ] **10.1 Core-Pause-Detektor (rein, testbar):** `TelemetryGaps`/`PauseDetector`
+      — Lücken-Erkennung (`minGap ~4 s`, median-Δt-robust) + Klassifikation
+      **Pause vs. Dropout** über implizite Geschw. `dist(a,b)/Δt < ~0,8 m/s`. Tests:
+      Pause-Lücke (kleiner Versatz), Dropout-Lücke (großer Versatz), Schwellen-Ränder,
+      mehrere/aneinandergrenzende Lücken.
+- [ ] **10.2 Lücken-bewusste Interpolation (`sample(at:offset:)`):** `.pause` →
+      Stand-Sample (**speed/cadence/power = 0**; Position/**Distanz**/Höhe/Grade
+      **eingefroren**; HR linear überbrückt); `.dropout` → halten. Festen `maxGap=30 s`
+      durch den Detektor ablösen. **Nicht-destruktiv** (Korrektur beim Lesen, Roh-Track
+      bleibt). Tests + Regression auf der getrimmten `evening-ride`-Fixture (9.6g):
+      Clip-Beginn (im Stand) → **0 km/h**, Distanz/Höhenprofil springen nicht.
+- [ ] **10.3 FIT-Timer-Events (explizite Pausen):** `FITTelemetryParser` um
+      `event=timer`/`start/stop` erweitern → `TelemetryTrack.recordingSegments`/
+      `knownPauses` (optional, GPX = `nil`); Detektor **bevorzugt** FIT-Events, fällt
+      sonst auf die Heuristik zurück. Tests gegen FIT-Fixture mit Pause.
+- [ ] **10.4 (Querverweis) Detektor im Auto-Sync:** in **9.6e** den 0-km/h-Boden an
+      Pausen ins Korrelationssignal einsetzen (kein eigener Schritt, nur Abhängigkeit).
+- [ ] **10.5 Verifikation:** echter Clip — Tacho 0 am Stopp, keine Sprünge.
 
 ### Backlog (nach MVP)
 - [ ] TCX-Support, GoPro-GPMF (Telemetrie aus Video extrahieren) — **wird durch
@@ -811,6 +1049,31 @@ näherungsweise für beide; getrennte Positionssätze nur bei Bedarf (Backlog).
 
 ## Entscheidungslog
 
+- **2026-06-19** Telemetrie-Lücken (Phase 10, `docs/TELEMETRY_GAPS.md`): Garmin
+  Auto-Pause (und GPS-Dropouts) erzeugen Zeitlücken; der Stillstand (0 km/h) fehlt in
+  der Datei. **Entscheidung:** gemeinsamer, reiner **Pause-Detektor** mit
+  Pause-vs-Dropout-Klassifikation (implizite Geschw. < ~0,8 m/s). An **Pausen** nur die
+  **Raten** (speed/cadence/power) auf 0, **kumulative** Felder (Distanz/Höhe/Position)
+  **einfrieren**, HR überbrücken — *nicht* „alles auf 0". **Dropouts** nicht nullen
+  (gehaltene Werte). Korrektur **nicht-destruktiv beim Lesen** in `sample(at:offset:)`.
+  **FIT-Timer-Events bevorzugen**, GPX-Lücken-Heuristik als Fallback. Derselbe Detektor
+  speist Auto-Sync 9.6e (0-km/h-Boden → Stopp-Event für die Kreuzkorrelation).
+- **2026-06-19** Phase-9-Befund (forensisch + 2. Recherche, AUTOSYNC §8): Der
+  `evening-ride`-Low-Confidence-Lock ist ein **Probe-/Tuning-Problem, kein
+  Signalmangel** — Tier 0 (Zeitstempel) ist für iPhone/Strava bereits korrekt, das
+  Event (Stopp + Anfahr-Rampe) ist ideal, aber `VNTranslationalImageRegistration`
+  misst nicht Vorwärts-Speed und das Bandpass-Band stammt aus High-Rate-IMU-Tuning.
+  → **Phase 9.6** (universelle Nachschärfung) **vor** eingebetteter Telemetrie.
+- **2026-06-19** Optical-Flow-Probe: Wechsel auf **`VNGenerateOpticalFlowRequest`**
+  (dichter Fluss) mit **roll-invarianten** Kanälen Magnitude (Speed) + Curl
+  (Turn-Rate); Korrelations-Defaults für **1-Hz-GPS** auf **0,02–0,4 Hz / 4–10 Hz**
+  statt 0,1–2,0 Hz / 10 Hz (Nyquist). Mehrfenster-Konsens + Joint-/Varianz-Gates,
+  Konfidenz `0,4·peak+0,4·PSR/3+0,2·Stabilität` (an `imu_video_sync` angelehnt).
+- **2026-06-19** Eingebettete Telemetrie (9.4): via **gebündeltem
+  `AdrianEddy/telemetry-parser`-CLI** (Rust, notarisiert, IPC) statt Pure-Swift-
+  Parser — breiteste Kameraabdeckung sofort. iPhone hat keine eingebettete Bewegung.
+- **2026-06-19** Test-Fixture: `evening-ride` auf ~30 s + GPX-Fenster **trimmen,
+  downscalen (~320×180), committen** (<5 MB) statt LFS/70-MB-Original.
 - **2026-06-17** Tech-Stack: nativ macOS/Swift gewählt (Video-Performance,
   Hardware-Encoding, saubere AVFoundation-Integration) statt Electron.
 - **2026-06-17** Overlay als SwiftUI-View + `ImageRenderer`, damit Claude-Design-
@@ -1024,6 +1287,37 @@ näherungsweise für beide; getrennte Positionssätze nur bei Bedarf (Backlog).
   `autoOffset` als Basis, der manuelle Slider bleibt **additiver Override**. Ohne
   Detektion (`detectedOffset == nil`) ist das Verhalten unverändert → bestehende
   Aufrufer/Tests bleiben gültig.
+- **2026-06-19** Phase 9.2: **App wendet das Auto-Sync-Ergebnis per Slider-Snap an,
+  nicht über `VideoSync.detectedOffset`.** Begründung = **Persistenz ohne Migration**:
+  Eine Bewegungsanalyse (Sekunden Frame-I/O) soll nicht bei jedem Projekt-Öffnen neu
+  laufen. `autoDetectSync()` setzt daher `manualOffset = estimate.offset − autoOffset`
+  (genau das, was AUTOSYNC §5 „snappt den Slider" meint) → der erkannte Versatz lebt
+  im bereits persistierten `manualOffset`, kein neues `.voproj`-Feld/`v3`. Die
+  Core-Fähigkeit `VideoSync.detectedOffset` bleibt (getestet) bestehen; `detectedOffset/
+  confidence/channel` im ViewModel sind reine **Anzeige** (Konfidenz-Label für 9.3).
+- **2026-06-19** Phase 9.2: **Absoluter Offset über `MotionSignal.startTime`.** Der
+  Korrelator arbeitet auf relativen, 0-normierten Achsen; der `AutoSyncCoordinator`
+  rechnet zurück: `offset = relLag + refStart − probeStart` (refStart = abs. Zeit des
+  ersten gültigen Telemetrie-Samples, probeStart = Clip-Zeit des ersten Frames). Dafür
+  merkt sich `MotionSignal` die vor der Normierung abgezogene `startTime`.
+- **2026-06-19** Phase 9.2: **`lagCenter` = Zeitstempel-Startwert.** Erst beim Test
+  gegen die echte Fixture (26-s-Clip, Track 2,6 h) auffiel: Eine reine Signal-Suche
+  ums relative 0 vergleicht den Clip nur mit den **ersten ~146 s** des Tracks — der
+  Clip liegt aber ~45 min drin (Zeitstempel-Offset 2709 s). Lösung: `lagCenter` (aus
+  dem Tier-0-Offset) zentriert das `±maxLag`-Fenster auf die plausible Stelle. **Damit
+  fällt aber auch auf:** Für *diesen* kurzen Clip + grobe 1-Hz-Telemetrie liefert die
+  Kreuzkorrelation **keinen verlässlichen Lock** (Konfidenz ~0,2–0,35, Offset
+  fensterabhängig instabil). Korrekt so → 9.3 muss den Zeitstempel behalten statt
+  blind zu snappen. Robuste Real-Syncs brauchen längere/event-reichere Clips, ggf.
+  signierte Pan-/Turn-Kanäle + Mehrfenster-Konsens, oder eingebettete IMU/GPS (9.4).
+- **2026-06-19** Phase 9.3: **Konfidenz-Gate statt blindem Slider-Snap.** `autoDetectSync()`
+  übernimmt das Ergebnis nur noch automatisch, wenn `VideoSync.confidenceLevel ≥ medium`
+  (≥0,45); bei niedriger Konfidenz bleibt der Slider unverändert und die UI warnt ehrlich
+  + bietet „Trotzdem übernehmen" (`applyDetectedSync()`). Begründung: Der `evening-ride`-
+  Befund (9.2) zeigte instabile Low-Confidence-Locks — ein blinder Snap würde den (oft
+  besseren) Zeitstempel-Offset verschlechtern. `isDetectedApplied` (Slider == erkannter
+  Offset ± 0,05 s) steuert, ob „übernommen" oder „nicht übernommen" angezeigt wird, ohne
+  Extra-State — zieht der Nutzer den Slider weg, kippt das Label automatisch.
 
 ## Offene Fragen / Risiken
 

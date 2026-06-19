@@ -239,17 +239,31 @@ mit ausreichender Konfidenz genommen.
 testbar. `SignalCrossCorrelator` + `MotionSignal` + `VideoSync`-Erweiterung
 (`detectedOffset`/`confidence`/`source`). Tests mit synthetischen Signalen.
 
-**9.2 — Optical-Flow-Probe (App).** `VideoMotionAnalyzer` (Vision/Frame-Diff),
-off-main mit Fortschritt/Abbruch. End-to-end gegen ein echtes Fixture-Video
-(Nutzer liefert Clip + passende GPX/FIT). **Universeller Fallback steht.**
-**Fixture vorhanden** (2026-06-18): `Tests/VideoOverlayCoreTests/Fixtures/
-evening-ride.MOV` (~70 MB) + `evening-ride.gpx` (dieselbe Ausfahrt). Wegen der
-Videogröße noch **nicht** ins Git committet — Ablage (LFS? separater Pfad?) vor dem
-Commit mit dem Nutzer klären.
+**9.2 — Optical-Flow-Probe (App). ✅ Code abgeschlossen (2026-06-19).**
+`VideoMotionAnalyzer` (Vision `VNTranslationalImageRegistrationRequest` über
+heruntergerechnete, orientierungsbereinigte Frames; off-main, Fortschritt/Abbruch)
++ Core-`AutoSyncCoordinator` (Magnitude↔Speed, Pan↔Turn-Rate; absoluter Offset über
+`MotionSignal.startTime`) + `SignalCrossCorrelator.lagCenter` (Suche um den
+Zeitstempel-Startwert) + `ProjectViewModel.autoDetectSync()` (Slider-Snap). **88
+Tests** grün. **Universeller Fallback steht.**
+**End-to-end-Befund** gegen `evening-ride.MOV` (26 s) + `evening-ride.gpx` (2,6 h,
+1 Hz): Pipeline läuft (~1 s Analyse), aber **niedrige, fensterabhängig instabile
+Konfidenz** (~0,2–0,35) → für diesen kurzen Clip + grobe Telemetrie **kein
+verlässlicher Lock**; der Zeitstempel bleibt der bessere Schätzer. Erwartetes
+Verhalten für den „kurz/eventarm"-Fall (Risiko §7) — 9.3-Gate fängt es ab.
+**Fixture** (`Tests/VideoOverlayCoreTests/Fixtures/evening-ride.MOV` ~70 MB +
+`.gpx`) liegt vor, ist aber wegen der Videogröße noch **nicht** committet — Ablage
+(LFS? separater Pfad?) vor dem Commit mit dem Nutzer klären.
 
-**9.3 — UI-Integration & Abnahme.** „Auto-Sync"-Button, Konfidenz-Anzeige,
-Slider-Snapping, ehrliche Low-Confidence-Warnung. Manueller Test: stimmt das
-Overlay nach Auto-Sync ohne manuelles Nachregeln?
+**9.3 — UI-Integration & Abnahme. ✅ abgeschlossen & abgenommen (2026-06-19).**
+„Auto-Sync"-Button in `EditorView.autoSyncControls` (linearer Fortschritt + Abbrechen),
+farbiges Konfidenz-Badge. Kern = **Konfidenz-Gate**: `ProjectViewModel.autoDetectSync()`
+snappt den Slider nur bei Konfidenz ≥ mittel automatisch; bei niedriger Konfidenz
+**ehrliche Warnung statt blindem Lock** + „Trotzdem übernehmen" (`applyDetectedSync()`).
+Helfer `canRunAutoSync`/`isDetectedApplied`. **Abnahme bestätigt:** `evening-ride`
+→ niedrige Konfidenz, Gate warnt ehrlich statt zu snappen — erwartetes Verhalten.
+Damit ist der MVP-Schnitt 9.1→9.2→9.3 vollständig. Offen: High-Confidence-Gegentest
+auf längerem/event-reichem Clip.
 
 **9.4 — Eingebettete Kamera-Telemetrie (Tier 1, baut auf Backlog „GoPro-GPMF").**
 `EmbeddedTelemetryExtractor` (GoPro-GPMF zuerst): GPS-UTC → Tier 1, IMU-Kanal →
@@ -283,7 +297,147 @@ sind der Ausbau Richtung Platzhirsch-Niveau.
 
 ---
 
-## 8. Quellen
+## 8. Befund 2026-06-19 & Nachschärfungs-Plan (Phase 9.6)
+
+> **Auslöser:** Der `evening-ride`-Auto-Sync liefert nur niedrige Konfidenz
+> (~0,2–0,35) und lockt nicht. Eine **forensische Analyse der echten Fixture +
+> eine zweite, tiefere Recherche** (camera-agnostisch, fünf Quellgruppen)
+> zeigen: das ist **kein Telemetrie-/Signal-Mangel, sondern ein Probe- und
+> Tuning-Problem**. Die folgende Diagnose ist evidenzbasiert (ffprobe + numerische
+> Auswertung der GPX gegen das Korrelator-Rezept).
+
+### 8.1 Was die Fixture wirklich ist (forensisch)
+
+- `evening-ride.MOV` = **iPhone 16 Pro Max**, 26 s, HEVC, `creationdate`
+  `2026-06-18T18:55:34+0200` (= `16:55:34Z`). Sechs `mebx`-Metadatenspuren, aber
+  deren **deklarierte Keys sind nur** `video-orientation`, `cinematic-audio`,
+  `detected-face`, `live-photo-info`, `scene-illuminance` — **kein** Gyro/Accel,
+  **kein** GPS-Track, nur **ein** Start-GPS-Punkt (`ISO6709 +48.0735+011.4626`).
+  → Bestätigt durch Recherche: **Stock-iPhone schreibt keine fortlaufende
+  CoreMotion-Spur**, nur einen GPS-Anker + Aufnahmezeit. Tier 1/3 (eingebettetes
+  GPS/IMU) sind für iPhone **nicht** verfügbar — Optical-Flow ist hier der einzige
+  Video-Kanal.
+- **Tier 0 ist für diese Fixture bereits korrekt (~1–2 s).** Zum Videozeitpunkt
+  `16:55:36Z` steht die GPX bei `(48.0734, 11.4625)` — praktisch identisch mit dem
+  eingebetteten Start-GPS. `autoOffset = videoStart − trackStart ≈ +2709 s` setzt
+  `previewTime=0` exakt an die richtige Stelle. iPhone (NTP) + Strava/Garmin
+  (GPS-UTC) → **beide Uhren genau**. Der Zeitstempel ist hier *nicht* der Ausreißer,
+  sondern die richtige Antwort.
+- **Das Signal ist ideal, nicht eventarm.** Im ±120-s-Suchfenster gibt es **genau
+  ein** markantes Ereignis: ein Quasi-Stopp (1,2 km/h, Ampel/Kreuzung) ~5 s vor
+  Clip-Beginn, gefolgt von der **Anfahr-Rampe 10→27 km/h, die der Clip einfängt**;
+  drumherum konstante ~25–29 km/h. Eindeutiger geht ein Sync-Feature kaum.
+
+→ **Schlussfolgerung:** Die niedrige Konfidenz kommt **nicht** von fehlenden Events
+oder grober Telemetrie, sondern davon, dass der **Video-Probe-Kanal das Ereignis
+nicht sauber abbildet** und die **Filter-/Konfidenz-Parameter für GPS-Dynamik
+falsch** stehen.
+
+### 8.2 Die drei Ursachen
+
+1. **Falscher Video-Probe (Hauptursache).** `VNTranslationalImageRegistrationRequest`
+   schätzt einen **globalen 2-DOF-Shift** — das modelliert Schwenk/Wackeln, nicht
+   Vorwärtsfahrt. Vorwärtsgeschwindigkeit erzeugt **radial divergenten Fluss vom
+   Focus-of-Expansion**; gegenüberliegende Vektoren heben sich im Mittel auf → die
+   „Magnitude" ist für eine **Front-/POV-Kamera nahezu blind für Speed**, genau dort
+   wo wir sie brauchen. (Bestätigt durch Optic-Flow-Literatur.)
+2. **Falsches Frequenzband.** Das aktuelle `lowCutHz=0.1 … highCutHz=2.0` ist aus
+   dem **High-Rate-IMU-Rezept** (`imu_video_sync`: 0,2–8 Hz für 200-Hz-Gyro)
+   übernommen. Für **1-Hz-GPS** liegt die Nyquist-Grenze bei **0,5 Hz**; reale
+   korrelierbare Dynamik (An-/Abbremsen, Kurven) liegt bei **~0,02–0,4 Hz**. Der
+   0,1-Hz-Hochpass (10-s-Detrend) **entfernt gerade die Anfahr-Rampe**, das stärkste
+   Feature. Numerisch belegt: am echten Speed-Signal wandert der Lag fensterabhängig.
+3. **Konfidenz/Lokalisierung.** Eine monotone Rampe korreliert **breit** → schlechte
+   Lag-Lokalisierung + niedriger PSR; die quadratische `peak·peak·psrGate`-Formel
+   bestraft das doppelt. Es fehlen **Mehrfenster-Konsens** und ein **Varianz-Gate**
+   (Konstantfahrt-Fenster erzeugen Scheinkorrelation).
+
+### 8.3 Korrigiertes Stufenmodell
+
+Der Zeitstempel ist **nicht** pauschal „grob" — seine Verlässlichkeit hängt an der
+**Kamera-Uhr**. Tier 0 bekommt daher einen **geräteabhängigen Vertrauens-Prior**,
+der zugleich das **Such-Fenster** der Kreuzkorrelation dimensioniert:
+
+| Kamera / Bedingung | Uhr | Such-Fenster um den Zeitstempel-Prior |
+|---|---|---|
+| iPhone / modernes Android (Auto-Zeit) | NTP | **±2 s** (+ Sicherheits-±1 h gegen TZ/DST) |
+| GoPro **mit** GPMF-GPS-Zeit (GPSU/GPS9) | GPS-UTC | auf GPMF-UTC **re-ankern**, ±2 s |
+| DJI/Insta360 **app-/GPS-synchronisiert** | GPS | ±2 s |
+| GoPro ohne GPS / Akku gezogen | frei laufend / Default-Jahr | **weit (Minuten)**, Default-Jahr-Sentinel erkennen → Prior verwerfen |
+| Generische/billige Cam | frei laufend | weitestes Fenster / Prior unbrauchbar |
+
+Damit wird die Kreuzkorrelation zur **Verfeinerung eines vertrauenswürdigen
+Priors** (iPhone/GoPro-GPS) bzw. zum **eigentlichen Löser** (driftende RTC) — und
+das ±1-h-Sonderfenster fängt Zeitzonen-/DST-Patzer ab.
+
+### 8.4 Phase 9.6 — Nachschärfung des universellen Tier 2 (Entscheidung: zuerst)
+
+Alles unten ist camera-agnostisch (hilft **jeder** Kamera inkl. iPhone). Core-Teile
+bleiben rein/testbar; nur der Probe-Extraktor ist App-/Vision-Schicht.
+
+- **9.6a — Optical-Flow-Probe neu (App, `VideoMotionAnalyzer`).** Wechsel von
+  `VNTranslationalImageRegistrationRequest` auf **`VNGenerateOpticalFlowRequest`**
+  (dichter Fluss, `computationAccuracy = .low/.medium`, ~320×180, ~2–5 Hz,
+  `VNSequenceRequestHandler`, `CVPixelBufferPool` wiederverwenden). Daraus zwei
+  **mount-/roll-invariante** Skalare je Frame-Paar:
+  - **Speed-Proxy** = **getrimmtes Mittel / Median der Fluss-Magnitude** (robust
+    gegen bewegte Objekte/Wackeln; Skala/Tiefe egal, da z-normiert).
+  - **Turn-Rate-Proxy** = **Rotations-/Curl-Komponente** des Flussfeldes (bzw.
+    mittlerer horizontaler Fluss) — Kameragier erzeugt nahezu uniformen Querfluss,
+    die Vorwärtsanteile sind antisymmetrisch und mitteln sich weg. **Kurven pinnen
+    den Offset meist schärfer als Speed** → beide Kanäle behalten.
+- **9.6b — Filter & Resampling für GPS-Dynamik (`SignalCrossCorrelator.Options`).**
+  Defaults für den GPS-Fall: **Resample 4–10 Hz**, **Bandpass ~0,02–0,4 Hz**
+  (Hochpass entfernt DC/GPS-Drift, Tiefpass bleibt unter Nyquist und erhält
+  An-/Abbremsen + Kurven). Empirisch an echten Clips justieren; das alte 0,1–2,0-Hz
+  bleibt nur für (späteres) High-Rate-IMU sinnvoll.
+- **9.6c — Robustheit: Mehrfenster-Konsens + Gates (Core).** Mehrere Fenster
+  (z. B. `[20,30,45,60] s`, Schritt ~10 s, nur `5 s < w < 0,9·Dauer`), je Fenster
+  ein Lag + Score; Kombination per **score-gewichtetem Median** (eine Fehlleitung
+  wird überstimmt). **Joint-Gate:** akzeptiere nur bei `peak ≥ 0,4` **und**
+  `PSR ≥ 3` **und** Lag-Streuung über Fenster `≤ 0,2 s`. **Varianz-Gate:**
+  Konstantfahrt-Fenster (z-Norm degeneriert) verwerfen.
+- **9.6d — Konfidenz neu (Core).** An `imu_video_sync` orientiert:
+  `score = 0,4·clip(peak) + 0,4·clip(PSR/3) + 0,2·clip(1 − stab/0,3)` mit
+  `stab` = Lag-Streuung über Fenster. Labels ≥0,75 hoch / ≥0,55 mittel.
+- **9.6e — Hard-Stop-Event-Seeding (Core).** Den GPS-Speed-Nulldurchgang
+  (0→>0 bzw. >0→0) gegen den visuellen Bewegungsbeginn/-stopp (Frame-Differenz)
+  matchen → **Startwert** für die Kreuzkorrelation. Genau der `evening-ride`-Fall
+  (Quasi-Stopp am Clip-Anfang) — und ein eigenständiger Anker, wenn die Korrelation
+  zickt. (Hinweis aus der Praxis: GPS-Speed hinkt dem Video oft 2–3 s nach.)
+- **9.6f — Tier-0-Prior & Suchfenster (Core/App).** `VideoSync`/Coordinator: das
+  Such-Fenster aus der Tabelle §8.3 ableiten (Kamera-Modell aus den Metadaten),
+  zusätzlich ±1 h testen. Tier 0 als vertrauenswürdige Basis surface­n, nicht als
+  bloßen „Fallback".
+- **9.6g — Fixture & Test.** `evening-ride` auf **~30 s + GPX-Fenster trimmen,
+  downscalen (~320×180), committen** (<5 MB) → deterministischer Regressionstest des
+  **echten** Probes (High-Confidence-Lock erwartet). Synthetische Core-Tests bleiben.
+- **Immer-Anker (UX):** manueller Einzelpunkt-Abgleich (Frame an Landmarke ↔
+  GPS-Zeit) als Eskalation — das machen praktisch alle kommerziellen Tools so.
+
+**Realitäts-Check aus der Recherche:** *Kein* kommerzielles Tool macht echten
+sub-Sekunden-Auto-Sync aus **externem** GPS — Telemetry Overlay/VIRB/DashWare etc.
+synchronisieren per Zeitstempel und lassen sonst manuell justieren. Unser
+Optical-Flow-↔-GPS-Ansatz ist **ambitionierter als der Markt** — die Latte ist also
+„zuverlässig genug, dass der Slider selten nötig ist", nicht „besser als ein
+nicht existierender Standard".
+
+### 8.5 Phase 9.4 — Eingebettete Telemetrie (Gold-Standard, Entscheidung: danach)
+
+Für Kameras **mit** eingebetteter Telemetrie (GoPro HERO5+, Sony, Insta360,
+DJI-Action/FPV …) ist die **gleiche-Uhr-Telemetrie** der zuverlässigste Pfad.
+**Entscheidung:** **`AdrianEddy/telemetry-parser` (Rust) als gebündeltes CLI**
+(`gyro2bb`/`gopro-gps`) ausliefern (breiteste Formatabdeckung sofort) — als
+**notarisierter Helfer im Bundle**, via IPC angesprochen. GoPro-GPMF (`gpmd`-Spur:
+GYRO/ACCL ~200 Hz, GPS5/GPS9, GPSU-UTC) liefert dann sowohl **Tier-1-GPS-UTC** als
+auch ein **hochfrequentes IMU-Signal** als bessere Tier-2-Probe — und nebenbei
+Overlay-Daten ohne externe GPX/FIT. **iPhone bleibt außen vor** (keine eingebettete
+Bewegung) → dort trägt Phase 9.6. DJI-**Drohnen** liefern `.SRT` statt IMU-Spur;
+Insta360-Gyro liegt im `.insv` (nicht `.LRV`).
+
+---
+
+## 9. Quellen
 
 - [Telemetry Overlay / Extractor — FAQ (Sync)](https://goprotelemetryextractor.com/gopro-insta-dji-garmin-gpx)
 - [Telemetry Extractor — Geräte/Formate](https://goprotelemetryextractor.com/gopro-gps-telemetry-extract)
@@ -295,5 +449,17 @@ sind der Ausbau Richtung Platzhirsch-Niveau.
 - [peregin/gps-overlay-on-video — manueller Shift](https://github.com/peregin/gps-overlay-on-video)
 - [Automatisierter Fahrdaten-Sync über Vibration/Lenkung (arXiv 1510.06113)](https://arxiv.org/pdf/1510.06113)
 - [Best Telemetry Overlay Software 2026 — Marktüberblick](https://stintbox.app/guides/best-telemetry-software)
+
+**Zweite Recherche 2026-06-19 (camera-agnostisch):**
+- [AdrianEddy/telemetry-parser — IMU/GPS aus GoPro/Sony/Insta360/DJI u. a.](https://github.com/AdrianEddy/telemetry-parser)
+- [Gyroflow — unterstützte Kameras / Gyro-Parsing](https://docs.gyroflow.xyz/app/technical-details/parsing-gyro-data)
+- [Apple Vision — `VNGenerateOpticalFlowRequest`](https://developer.apple.com/documentation/vision/vngenerateopticalflowrequest)
+- [WWDC2020 — Detect Body and Hand Pose / Vision Optical Flow](https://developer.apple.com/videos/play/wwdc2020/10673/)
+- [Optic Flow & Focus-of-Expansion (Scholarpedia)](http://www.scholarpedia.org/article/Optic_flow)
+- [QuickTime Location Metadata (Apple)](https://developer.apple.com/documentation/quicktime-file-format/location_metadata)
+- [Geolocation-Metadaten in iOS/Android-Videos](https://blog.addpipe.com/geolocation-metadata-ios-android-video-files/)
+- [GoPro GPS-Sync / Zeitstempel-Verhalten (GoPro Labs)](https://gopro.github.io/labs/control/gpssync/)
+- [Android Network Time Detection](https://source.android.com/docs/core/connect/time/network-time-detection)
+- [Nyquist / Sampling (NI)](https://www.ni.com/en/shop/data-acquisition/measurement-fundamentals/analog-fundamentals/acquiring-an-analog-signal--bandwidth--nyquist-sampling-theorem-.html)
 </content>
 </invoke>

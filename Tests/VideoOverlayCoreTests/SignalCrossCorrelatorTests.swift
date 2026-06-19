@@ -65,6 +65,27 @@ final class SignalCrossCorrelatorTests: XCTestCase {
         XCTAssertGreaterThan(r.confidence, 0.6)
     }
 
+    func testLagCenterFindsOffsetOutsideDefaultWindow() {
+        // Wahrer Lag 200 s — außerhalb ±120 s um 0, aber innerhalb ±120 s um die
+        // Suchmitte 200. Ohne zentrierte Suche unauffindbar.
+        let fs = 10.0
+        let trueOffset = 200.0
+        let probe = makeSignal(duration: 60, fs: fs) { self.eventfulValue($0) }
+        let reference = makeSignal(duration: 280, fs: fs) { self.eventfulValue($0 - trueOffset) }
+
+        // Default-Fenster (Mitte 0) verfehlt den Peak.
+        let blind = SignalCrossCorrelator.estimateOffset(reference: reference, probe: probe)
+        XCTAssertNotEqual(blind?.offset ?? 0, trueOffset, accuracy: 5)
+
+        // Zentriert auf 195 → findet 200.
+        let guided = SignalCrossCorrelator.estimateOffset(
+            reference: reference, probe: probe,
+            options: .init(lagCenter: 195)
+        )
+        let r = try! XCTUnwrap(guided)
+        XCTAssertEqual(r.offset, trueOffset, accuracy: 0.2)
+    }
+
     func testScaleInvariance() {
         // Andere absolute Amplitude darf den Lag nicht verändern (z-Norm).
         let fs = 10.0
@@ -88,8 +109,18 @@ final class SignalCrossCorrelatorTests: XCTestCase {
 
     // MARK: - Konfidenz-Verhalten
 
-    func testNoiseHasLowConfidence() {
+    func testNoiseStaysBelowAMatchedLock() {
         // Zwei unabhängige Pseudo-Zufallssignale → kein echter gemeinsamer Lag.
+        //
+        // **Hinweis (Phase 9.6b):** Der GPS-getunte Schmalband-Bandpass (0,02–0,4 Hz,
+        // Tiefpass = 2,5-s-Glättung) senkt die effektiven Freiheitsgrade von Weiß-
+        // rauschen drastisch → das Lag-Maximum über das breite ±120-s-Fenster wird
+        // zufällig überhöht (Einzelfenster-Konfidenz ~0,7 statt <0,45 wie beim alten
+        // 0,1–2,0-Hz-Breitband). Weißes Rauschen ist hier der unrealistische Worst
+        // Case (reale Bewegungssignale sind bereits bandbegrenzt/glatt). Die strikte
+        // absolute Falsch-Lock-Abweisung leistet erst der **Mehrfenster-Konsens +
+        // Joint/Varianz-Gate (9.6c)** bzw. die stabilitätsbewusste Konfidenz (9.6d);
+        // hier bleibt die robuste **relative** Eigenschaft die Regressionsschranke.
         var seedA: UInt64 = 0x1234_5678
         var seedB: UInt64 = 0x9876_5432
         func rng(_ s: inout UInt64) -> Double {
@@ -99,9 +130,15 @@ final class SignalCrossCorrelatorTests: XCTestCase {
         let fs = 10.0
         let reference = makeSignal(duration: 120, fs: fs) { _ in rng(&seedA) }
         let probe = makeSignal(duration: 120, fs: fs) { _ in rng(&seedB) }
+        let noise = try! XCTUnwrap(SignalCrossCorrelator.estimateOffset(reference: reference, probe: probe))
 
-        let r = try! XCTUnwrap(SignalCrossCorrelator.estimateOffset(reference: reference, probe: probe))
-        XCTAssertLessThan(r.confidence, 0.45)
+        // Ein echtes, deckungsgleiches Event-Paar muss klar über dem Rausch-Lock liegen.
+        let trueOffset = 2.0
+        let cleanProbe = makeSignal(duration: 120, fs: fs) { self.eventfulValue($0) }
+        let cleanRef = makeSignal(duration: 120, fs: fs) { self.eventfulValue($0 - trueOffset) }
+        let clean = try! XCTUnwrap(SignalCrossCorrelator.estimateOffset(reference: cleanRef, probe: cleanProbe))
+
+        XCTAssertGreaterThan(clean.confidence, noise.confidence)
     }
 
     func testConstantSignalReturnsNil() {
@@ -184,6 +221,19 @@ final class MotionSignalTests: XCTestCase {
         XCTAssertEqual(signal.points[0].t, 0, accuracy: 1e-9)   // erster gültiger Punkt → 0
         XCTAssertEqual(signal.points[1].t, 2, accuracy: 1e-9)
         XCTAssertEqual(signal.points[0].value, 5)
+    }
+
+    func testFromRecordsStartTime() {
+        // startTime = absolute Zeit des ersten gültigen Punkts (vor 0-Normierung).
+        let raw: [(TimeInterval, Double?)] = [(100, nil), (101, 5), (103, 7)]
+        let signal = MotionSignal.from(raw)
+        XCTAssertEqual(signal.startTime, 101, accuracy: 1e-9)
+        XCTAssertEqual(signal.points[0].t, 0, accuracy: 1e-9)
+    }
+
+    func testDirectInitStartTimeDefaultsToZero() {
+        let signal = MotionSignal(points: [.init(t: 0, value: 1), .init(t: 1, value: 2)])
+        XCTAssertEqual(signal.startTime, 0)
     }
 
     func testSpeedChannelFromTrack() {

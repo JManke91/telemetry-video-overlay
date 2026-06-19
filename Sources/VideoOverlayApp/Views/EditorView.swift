@@ -18,6 +18,8 @@ struct EditorView: View {
     @State private var selectedModule: OverlayModule?
     /// Preset, dessen Anwendung noch bestätigt werden muss (verwirft Anpassungen).
     @State private var pendingPreset: HUDPreset?
+    /// Laufende Auto-Sync-Bewegungsanalyse (Phase 9.3) — abbrechbar.
+    @State private var autoSyncTask: Task<Void, Never>?
     /// Einmaliger Hinweis beim ersten Betreten des Layout-Modus (persistiert).
     @AppStorage("hasSeenLayoutEditHint") private var hasSeenLayoutEditHint = false
 
@@ -76,6 +78,12 @@ struct EditorView: View {
             selectedModule = nil
             if isEditingLayout { project.seedModulesIfNeeded(isPortrait: isPortrait) }
         }
+        .onChange(of: project.videoURL) { _, _ in
+            // Bei Dateiwechsel eine laufende Bewegungsanalyse abbrechen, damit ihr
+            // Ergebnis nicht über den frisch geladenen Stand schreibt.
+            autoSyncTask?.cancel()
+        }
+        .onDisappear { autoSyncTask?.cancel() }
         .task(id: project.videoURL) { setUpPlayer() }
     }
 
@@ -215,7 +223,10 @@ struct EditorView: View {
     private var syncControls: some View {
         @Bindable var project = project
 
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
+            autoSyncControls
+
+            VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("Sync-Feinabgleich")
                 if project.canAutoSync {
@@ -260,6 +271,111 @@ struct EditorView: View {
                 .font(.caption)
                 .foregroundStyle(.orange)
             }
+            }
+        }
+    }
+
+    /// Datenbasierter Auto-Sync (Phase 9.3, Tier 2: Kreuzkorrelation der
+    /// Bewegungssignale). Ein Klick analysiert die Videobewegung uhren-unabhängig
+    /// gegen die Telemetrie. Bei ausreichender Konfidenz wird der Slider
+    /// automatisch gesnappt; bei niedriger Konfidenz wird **ehrlich gewarnt** und
+    /// das Übernehmen dem Nutzer überlassen (kein blinder Lock).
+    @ViewBuilder
+    private var autoSyncControls: some View {
+        if project.canRunAutoSync {
+            VStack(alignment: .leading, spacing: 6) {
+                if project.isAutoSyncing {
+                    HStack(spacing: 10) {
+                        ProgressView(value: project.autoSyncProgress)
+                            .progressViewStyle(.linear)
+                        Text("\(Int((project.autoSyncProgress * 100).rounded())) %")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Button("Abbrechen") { autoSyncTask?.cancel() }
+                            .buttonStyle(.link)
+                    }
+                } else {
+                    HStack(spacing: 12) {
+                        Button {
+                            autoSyncTask = Task { await project.autoDetectSync() }
+                        } label: {
+                            Label("Auto-Sync", systemImage: "wand.and.stars")
+                        }
+                        .help("Versatz automatisch aus der Bewegung von Video und Telemetrie bestimmen")
+
+                        if let level = project.detectedConfidenceLevel {
+                            autoSyncResultLabel(level: level)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+
+                autoSyncResultDetail
+            }
+        }
+    }
+
+    /// Kompaktes Konfidenz-Badge neben dem Button nach einer Erkennung.
+    private func autoSyncResultLabel(level: VideoSync.ConfidenceLevel) -> some View {
+        Label(confidenceTitle(level), systemImage: confidenceIcon(level))
+            .font(.caption.weight(.medium))
+            .foregroundStyle(confidenceColor(level))
+    }
+
+    /// Ergebnis-Detailzeile unter dem Button: bei niedriger Konfidenz die
+    /// ehrliche Warnung + „Trotzdem übernehmen", sonst eine knappe Bestätigung.
+    @ViewBuilder
+    private var autoSyncResultDetail: some View {
+        if let level = project.detectedConfidenceLevel,
+           let detected = project.detectedOffset,
+           !project.isAutoSyncing {
+            if level == .low {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(
+                        "Auto-Sync unsicher (niedrige Konfidenz) — Vorschlag \(TelemetryFormat.signedSeconds(detected)) nicht übernommen. Bitte am Slider prüfen.",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    if !project.isDetectedApplied {
+                        Button("Trotzdem übernehmen", action: project.applyDetectedSync)
+                            .buttonStyle(.link)
+                            .font(.caption)
+                    }
+                }
+            } else if project.isDetectedApplied {
+                Label(
+                    "Auto-Sync übernommen — Versatz \(TelemetryFormat.signedSeconds(detected)).",
+                    systemImage: "checkmark.circle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func confidenceTitle(_ level: VideoSync.ConfidenceLevel) -> String {
+        switch level {
+        case .high:   return "hohe Konfidenz"
+        case .medium: return "mittlere Konfidenz"
+        case .low:    return "niedrige Konfidenz"
+        }
+    }
+
+    private func confidenceIcon(_ level: VideoSync.ConfidenceLevel) -> String {
+        switch level {
+        case .high:   return "checkmark.seal.fill"
+        case .medium: return "checkmark.seal"
+        case .low:    return "exclamationmark.triangle.fill"
+        }
+    }
+
+    private func confidenceColor(_ level: VideoSync.ConfidenceLevel) -> Color {
+        switch level {
+        case .high:   return .green
+        case .medium: return .yellow
+        case .low:    return .orange
         }
     }
 

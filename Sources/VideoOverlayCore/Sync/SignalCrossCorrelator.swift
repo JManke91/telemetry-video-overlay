@@ -13,10 +13,17 @@ public enum SignalCrossCorrelator {
 
     public struct Options: Sendable {
         /// Gemeinsame Abtastrate (Hz). 10 Hz reicht für sub-frame-Genauigkeit bei
-        /// 30 fps und hält die Korrelation klein.
+        /// 30 fps und hält die Korrelation klein. (GPS-Fall: 4–10 Hz genügt — das
+        /// Resampling dient nur der Sub-Sample-Lag-Auflösung, nicht neuer Information,
+        /// da die 1-Hz-GPS-Dynamik bei ≤0,5 Hz Nyquist liegt.)
         public var sampleRate: Double
         /// Halber Lag-Suchbereich (Sekunden) um den Startwert (`±maxLag`).
         public var maxLag: TimeInterval
+        /// Mitte des Lag-Suchbereichs (Sekunden) — der **Tier-0/1-Startwert**
+        /// (Zeitstempel-/GPS-UTC-Offset). Gesucht wird `lagCenter ± maxLag`. So
+        /// findet ein kurzer Clip auch seine Stelle in einem langen Track, statt
+        /// blind den Track-Anfang zu durchsuchen. Default 0 (= reine Signal-Suche).
+        public var lagCenter: TimeInterval
         /// Untere Bandpass-Eckfrequenz (Hz) — entfernt langsame Drift/Offset.
         public var lowCutHz: Double
         /// Obere Bandpass-Eckfrequenz (Hz) — glättet hochfrequentes Rauschen.
@@ -26,16 +33,27 @@ public enum SignalCrossCorrelator {
         /// Minimale Überlappung (Sekunden), darunter kein verlässliches Ergebnis.
         public var minOverlap: TimeInterval
 
+        /// Defaults sind auf die **GPS-Dynamik** (Tier 2) abgestimmt (Phase 9.6b,
+        /// AUTOSYNC §8.4): 1-Hz-GPS hat **Nyquist 0,5 Hz**; die korrelierbare Fahr-
+        /// dynamik (An-/Abbremsen, Kurven) liegt bei ~0,02–0,4 Hz. Der alte
+        /// 0,1-Hz-Hochpass entfernte gerade die langsame Anfahr-Rampe (der schärfste
+        /// Sync-Event im `evening-ride`-Fixture); 2,0 Hz lag weit über Nyquist und
+        /// ließ nur Rauschen durch. **0,02 Hz Hochpass** (Drift/DC raus, ~50-s-Trend
+        /// bleibt erhalten) … **0,4 Hz Tiefpass** (knapp unter Nyquist, erhält
+        /// Brems-/Kurven-Events). Das alte 0,1–2,0 Hz ist nur für High-Rate-IMU
+        /// (Phase 9.4) sinnvoll.
         public init(
             sampleRate: Double = 10,
             maxLag: TimeInterval = 120,
-            lowCutHz: Double = 0.1,
-            highCutHz: Double = 2.0,
+            lagCenter: TimeInterval = 0,
+            lowCutHz: Double = 0.02,
+            highCutHz: Double = 0.4,
             bandpass: Bool = true,
             minOverlap: TimeInterval = 5
         ) {
             self.sampleRate = sampleRate
             self.maxLag = maxLag
+            self.lagCenter = lagCenter
             self.lowCutHz = lowCutHz
             self.highCutHz = highCutHz
             self.bandpass = bandpass
@@ -100,15 +118,17 @@ public enum SignalCrossCorrelator {
         // 3) z-Normalisierung → skaleninvariant.
         guard let refZ = zNormalized(ref), let prbZ = zNormalized(prb) else { return nil }
 
-        // 4) Normalisierte Kreuzkorrelation über den Lag-Bereich.
+        // 4) Normalisierte Kreuzkorrelation über den Lag-Bereich, zentriert auf
+        //    den Tier-0/1-Startwert (`lagCenter`).
         let maxLagSamples = Int((options.maxLag * fs).rounded())
+        let centerSamples = Int((options.lagCenter * fs).rounded())
         let minOverlapSamples = max(2, Int((options.minOverlap * fs).rounded()))
 
-        var bestLag = 0
+        var bestLag = centerSamples
         var bestCorr = -Double.infinity
         var correlogram: [(lag: Int, corr: Double)] = []
 
-        for lag in -maxLagSamples...maxLagSamples {
+        for lag in (centerSamples - maxLagSamples)...(centerSamples + maxLagSamples) {
             guard let corr = normalizedCorrelation(refZ, prbZ, lag: lag, minOverlap: minOverlapSamples) else { continue }
             correlogram.append((lag, corr))
             if corr > bestCorr {

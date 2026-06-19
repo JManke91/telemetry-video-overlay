@@ -56,6 +56,22 @@ final class ProjectViewModel {
 
     /// Manueller Sync-Feinabgleich in Sekunden (Slider). Wird zum Auto-Offset addiert.
     var manualOffset: TimeInterval = 0
+
+    // MARK: - Auto-Sync (Phase 9.2, Tier 2: Kreuzkorrelation)
+
+    /// Läuft gerade eine Bewegungsanalyse fürs Auto-Sync? (für Button/Spinner).
+    var isAutoSyncing = false
+    /// Fortschritt (0…1) der laufenden Bewegungsanalyse.
+    var autoSyncProgress: Double = 0
+    /// Zuletzt datenbasiert erkannter **absoluter** Offset (telemetrieZeit =
+    /// videoTime + offset); `nil`, solange keine Analyse lief. Reine Anzeige —
+    /// **angewandt** wird er per Slider-Snap über `manualOffset` (überlebt so
+    /// auch das Speichern/Laden ohne neues `.voproj`-Feld).
+    var detectedOffset: TimeInterval?
+    /// Konfidenz (0…1) des erkannten Offsets.
+    var detectedConfidence: Double?
+    /// Welcher Probe-Kanal das Ergebnis lieferte (Magnitude/Yaw).
+    var detectedChannel: VideoMotionChannel?
     /// Vorschau-Zeitpunkt relativ zum Videostart (s). In Phase 3 vom Player getrieben;
     /// bis dahin Stand-in für die Live-Anzeige des aktuellen Samples.
     var previewTime: TimeInterval = 0
@@ -136,6 +152,7 @@ final class ProjectViewModel {
         do {
             video = try await VideoImporter.load(url: url)
             previewTime = 0
+            clearDetectedSync()
         } catch {
             importError = error.localizedDescription
         }
@@ -152,6 +169,7 @@ final class ProjectViewModel {
             }.value
             telemetryURL = url
             previewTime = 0
+            clearDetectedSync()
         } catch {
             track = nil
             telemetryURL = nil
@@ -161,6 +179,100 @@ final class ProjectViewModel {
 
     /// Setzt den manuellen Feinabgleich zurück (Auto-Sync bleibt).
     func resetManualOffset() { manualOffset = 0 }
+
+    /// Qualitatives Konfidenz-Label des erkannten Offsets (nil ohne Analyse).
+    var detectedConfidenceLevel: VideoSync.ConfidenceLevel? {
+        detectedConfidence.map(VideoSync.confidenceLevel)
+    }
+
+    /// Kann der datenbasierte Auto-Sync (Tier 2) laufen? Braucht Video + Track;
+    /// der Zeitstempel-`autoOffset` dient nur als Suchmitte (auch 0 ist ok).
+    var canRunAutoSync: Bool { hasVideo && hasTelemetry }
+
+    /// Slider-Position, die den erkannten Offset exakt übernimmt
+    /// (`totalOffset == detectedOffset`). `nil` ohne Erkennung.
+    private var detectedManualOffset: TimeInterval? {
+        detectedOffset.map { $0 - autoOffset }
+    }
+
+    /// Ist der zuletzt erkannte Offset aktuell auf den Slider angewandt? Bewegt
+    /// der Nutzer den Slider weg, wird das hier `false` (UI zeigt „nicht
+    /// übernommen"). Toleranz = Slider-Schrittweite.
+    var isDetectedApplied: Bool {
+        guard let target = detectedManualOffset else { return false }
+        return abs(manualOffset - target) < 0.05
+    }
+
+    /// Verwirft eine vorhandene Auto-Sync-Erkennung (bei Datei-/Projektwechsel,
+    /// damit kein veralteter Offset/Label stehen bleibt).
+    private func clearDetectedSync() {
+        detectedOffset = nil
+        detectedConfidence = nil
+        detectedChannel = nil
+        autoSyncProgress = 0
+    }
+
+    /// **Phase 9.2 (Tier 2):** Analysiert die Videobewegung (`VideoMotionAnalyzer`)
+    /// und korreliert sie uhren-unabhängig gegen die Telemetrie
+    /// (`AutoSyncCoordinator`). Bei Erfolg wird der **Slider** auf das Ergebnis
+    /// gesnappt (`manualOffset = offset − autoOffset`), sodass der erkannte Versatz
+    /// über die bestehende Persistenz erhalten bleibt. Konfidenz/Kanal werden für
+    /// die UI gemerkt.
+    ///
+    /// Off-main, mit Fortschritt und abbrechbar (das aufrufende `Task`).
+    ///
+    /// **Phase 9.3 (Konfidenz-Gate):** Der Slider wird **nur bei ausreichender
+    /// Konfidenz** (≥ mittel) automatisch gesnappt. Bei niedriger Konfidenz wird
+    /// das Ergebnis nur angezeigt (`detectedOffset`/`detectedConfidence`), der
+    /// Slider bleibt unangetastet — der Nutzer entscheidet bewusst über
+    /// `applyDetectedSync()`. So wird ein unsicherer Lock nicht blind übernommen
+    /// (genau der „kurz/eventarm"-Fall, AUTOSYNC §7).
+    func autoDetectSync() async {
+        guard let video, let track, !isAutoSyncing else { return }
+        isAutoSyncing = true
+        autoSyncProgress = 0
+        importError = nil
+        defer { isAutoSyncing = false }
+
+        let analyzer = VideoMotionAnalyzer()
+        do {
+            let probe = try await analyzer.analyze(url: video.url) { [weak self] fraction in
+                Task { @MainActor in self?.autoSyncProgress = fraction }
+            }
+            let probes: [VideoMotionChannel: MotionSignal] = [
+                .motionMagnitude: probe.magnitude,
+                .horizontalPan: probe.horizontalPan
+            ]
+            // Zeitstempel-Offset (Tier 0) als Suchmitte — der Clip kann tief im
+            // Track liegen (langer Ride, kurzer Clip).
+            guard let estimate = AutoSyncCoordinator.estimate(
+                track: track, probes: probes, initialOffset: autoOffset
+            ) else {
+                importError = "Auto-Sync: kein verlässlicher Versatz in den Bewegungsdaten gefunden."
+                return
+            }
+            detectedOffset = estimate.offset
+            detectedConfidence = estimate.confidence
+            detectedChannel = estimate.channel
+            // Nur bei ausreichender Konfidenz blind übernehmen; bei niedriger
+            // Konfidenz das Ergebnis nur anzeigen (ehrliche Warnung in der UI).
+            if VideoSync.confidenceLevel(estimate.confidence) != .low {
+                applyDetectedSync()
+            }
+        } catch is CancellationError {
+            // Abbruch ist kein Fehler.
+        } catch {
+            importError = "Auto-Sync fehlgeschlagen: \(error.localizedDescription)"
+        }
+    }
+
+    /// Snappt den Slider auf den zuletzt erkannten Offset (`totalOffset =
+    /// detectedOffset`). Wird automatisch bei ausreichender Konfidenz aufgerufen
+    /// und sonst vom „Trotzdem übernehmen"-Button bei niedriger Konfidenz.
+    func applyDetectedSync() {
+        guard let target = detectedManualOffset else { return }
+        manualOffset = target
+    }
 
     // MARK: - Tacho-Maximum (Phase 8.3)
 
@@ -342,6 +454,7 @@ final class ProjectViewModel {
         selectedPreset = .sportDynamic
         customization = .default
         importError = nil
+        clearDetectedSync()
         stage = .importStage
     }
 
