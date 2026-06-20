@@ -1,0 +1,26 @@
+[package]
+name = "telemetry-extractor"
+version = "0.1.0"
+edition = "2021"
+description = "VideoOverlay helper: extracts embedded camera telemetry (GPS/IMU) to JSON via AdrianEddy/telemetry-parser."
+license = "MIT OR Apache-2.0"
+
+# Single binary, called via IPC from the macOS app. Reads a video path, writes
+# a JSON document (camera metadata + GPS samples + normalized IMU) to stdout.
+[[bin]]
+name = "telemetry-extractor"
+path = "src/main.rs"
+
+[dependencies]
+# Pinned to a known-good revision for reproducible builds. telemetry-parser
+# carries the per-camera decoders (GoPro/Sony/Insta360/DJI/…) — the breadth we
+# can't reach natively. See docs/AUTOSYNC.md §8.5.
+telemetry-parser = { git = "https://github.com/AdrianEddy/telemetry-parser.git", rev = "fd9a73e87db90a39df86332be2f95f4d50112d2a" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+strip = true

@@ -72,33 +72,90 @@ final class TelemetryInterpolationTests: XCTestCase {
         XCTAssertEqual(s.distance ?? -1, 300, accuracy: 1e-9)
     }
 
-    func testGapSnapsToNearerSample() throws {
-        // Große Lücke (60 s) zwischen zwei Samples → nicht interpolieren.
-        let track = TelemetryTrack(
+    /// Dichter 1-Hz-Track mit einer großen Lücke, über die der Fahrer **weit** kam
+    /// (hohe implizite Geschw.) → Dropout. Mitten in der Lücke wird **nicht**
+    /// interpoliert, sondern das zeitlich nähere reale Sample gehalten.
+    private func dropoutTrack() -> TelemetryTrack {
+        TelemetryTrack(
             samples: [
-                TelemetrySample(time: 0, speed: 0, distance: 0),
-                TelemetrySample(time: 60, speed: 30, distance: 1000)
+                TelemetrySample(time: 0, speed: 28, distance: 0),
+                TelemetrySample(time: 1, speed: 28, distance: 28),
+                TelemetrySample(time: 2, speed: 28, distance: 56),
+                // 58-s-Lücke, ~1,6 km zurückgelegt → ~28 m/s → Dropout.
+                TelemetrySample(time: 60, speed: 30, distance: 1680),
+                TelemetrySample(time: 61, speed: 30, distance: 1710),
+                TelemetrySample(time: 62, speed: 30, distance: 1740)
             ],
             startDate: Date(timeIntervalSince1970: 0)
         )
-        // t = 20 näher an Sample 0.
-        let near0 = try XCTUnwrap(track.sample(at: 20, maxGap: 5))
-        XCTAssertEqual(near0.speed ?? -1, 0, accuracy: 1e-9)
-        // t = 50 näher an Sample 1.
-        let near1 = try XCTUnwrap(track.sample(at: 50, maxGap: 5))
-        XCTAssertEqual(near1.speed ?? -1, 30, accuracy: 1e-9)
     }
 
-    func testGapWithinToleranceInterpolates() throws {
-        let track = TelemetryTrack(
+    func testDropoutGapHoldsNearerSample() throws {
+        let track = dropoutTrack()
+        XCTAssertEqual(track.gaps.count, 1)
+        XCTAssertEqual(track.gaps.first?.kind, .dropout)
+        // t = 10 näher an Sample bei 2 s → Wert halten, nicht interpolieren.
+        let near0 = try XCTUnwrap(track.sample(at: 10))
+        XCTAssertEqual(near0.speed ?? -1, 28, accuracy: 1e-9)
+        XCTAssertEqual(near0.distance ?? -1, 56, accuracy: 1e-9)
+        // t = 55 näher an Sample bei 60 s.
+        let near1 = try XCTUnwrap(track.sample(at: 55))
+        XCTAssertEqual(near1.speed ?? -1, 30, accuracy: 1e-9)
+        XCTAssertEqual(near1.distance ?? -1, 1680, accuracy: 1e-9)
+    }
+
+    /// Dichter Track mit einem **Stillstand** (Auto-Pause): über 30 s kaum Strecke
+    /// → Pause. In der Lücke: speed/cadence/power = 0, Distanz/Höhe/Position
+    /// eingefroren auf das Sample **vor** der Pause, HR linear überbrückt.
+    private func pauseTrack() -> TelemetryTrack {
+        TelemetryTrack(
             samples: [
-                TelemetrySample(time: 0, speed: 0),
-                TelemetrySample(time: 4, speed: 40)
+                TelemetrySample(time: 0, coordinate: .init(latitude: 1, longitude: 1),
+                                altitude: 200, speed: 8, distance: 100, grade: 3,
+                                heartRate: 150, power: 220, cadence: 85),
+                TelemetrySample(time: 1, coordinate: .init(latitude: 1, longitude: 1),
+                                altitude: 200, speed: 6, distance: 105, grade: 3,
+                                heartRate: 148, power: 180, cadence: 80),
+                // 30-s-Pause: Position praktisch unverändert → implizite Geschw. ~0.
+                TelemetrySample(time: 32, coordinate: .init(latitude: 1, longitude: 1),
+                                altitude: 200, speed: 7, distance: 110, grade: 3,
+                                heartRate: 120, power: 200, cadence: 82),
+                TelemetrySample(time: 33, coordinate: .init(latitude: 1.0001, longitude: 1),
+                                altitude: 201, speed: 9, distance: 121, grade: 3,
+                                heartRate: 125, power: 210, cadence: 84)
             ],
             startDate: Date(timeIntervalSince1970: 0)
         )
-        let s = try XCTUnwrap(track.sample(at: 2, maxGap: 5))
-        XCTAssertEqual(s.speed ?? -1, 20, accuracy: 1e-9)
+    }
+
+    func testPauseGapYieldsStandstillSample() throws {
+        let track = pauseTrack()
+        XCTAssertEqual(track.gaps.count, 1)
+        XCTAssertEqual(track.gaps.first?.kind, .pause)
+
+        // Mitten in der Pause (t = 16, Bracket [1 s, 32 s]).
+        let s = try XCTUnwrap(track.sample(at: 16))
+        // Raten stehen.
+        XCTAssertEqual(s.speed ?? -1, 0, accuracy: 1e-9)
+        XCTAssertEqual(s.power ?? -1, 0, accuracy: 1e-9)
+        XCTAssertEqual(s.cadence ?? -1, 0, accuracy: 1e-9)
+        // Kumulative Felder eingefroren auf das Sample vor der Pause (t = 1 s).
+        XCTAssertEqual(s.distance ?? -1, 105, accuracy: 1e-9)
+        XCTAssertEqual(s.altitude ?? -1, 200, accuracy: 1e-9)
+        XCTAssertEqual(s.grade ?? -1, 3, accuracy: 1e-9)
+        XCTAssertEqual(s.coordinate?.latitude ?? -1, 1, accuracy: 1e-9)
+        // HR linear über die Lücke (148 → 120 bei f = 15/31).
+        XCTAssertEqual(s.heartRate ?? -1, 148 + (120 - 148) * (15.0 / 31.0), accuracy: 1e-6)
+    }
+
+    func testExactSampleTimesInsideGapBracketStayReal() throws {
+        // An den realen Sample-Zeiten selbst (nicht im Inneren) liefern wir den
+        // echten Messwert, nicht das Synthetikum.
+        let track = pauseTrack()
+        let before = try XCTUnwrap(track.sample(at: 1))
+        XCTAssertEqual(before.speed ?? -1, 6, accuracy: 1e-9)
+        let after = try XCTUnwrap(track.sample(at: 32))
+        XCTAssertEqual(after.speed ?? -1, 7, accuracy: 1e-9)
     }
 
     func testOptionalFieldFallsBackToPresentSide() throws {
@@ -126,6 +183,61 @@ final class TelemetryInterpolationTests: XCTestCase {
             let s = try XCTUnwrap(track.sample(at: TimeInterval(i)))
             XCTAssertEqual(s.speed ?? -1, Double(i), accuracy: 1e-9)
         }
+    }
+}
+
+/// Regression auf der echten `evening-ride`-Fixture (Strava-GPX einer Edge-840-
+/// Fahrt mit 36 Aufnahme-Lücken durch Garmin Auto-Pause). Vor Phase 10.2
+/// interpolierte `sample(at:)` über die Stillstand-Lücken und zeigte eine
+/// Geister-Geschwindigkeit (~7–11 km/h); jetzt muss jeder Pausen-Mittelpunkt
+/// **0 km/h** liefern, ohne dass Distanz/Höhe springen.
+final class TelemetryGapRegressionTests: XCTestCase {
+    private func eveningRide() throws -> TelemetryTrack {
+        let url = try XCTUnwrap(Bundle.module.url(
+            forResource: "evening-ride", withExtension: "gpx", subdirectory: "Fixtures"))
+        return TelemetryDerivation.derive(try GPXTelemetryParser().parse(contentsOf: url))
+    }
+
+    func testEveningRidePausesYieldZeroSpeed() throws {
+        let track = try eveningRide()
+        let pauses = track.gaps.filter { $0.kind == .pause }
+        XCTAssertFalse(pauses.isEmpty, "Fixture sollte Auto-Pause-Lücken enthalten")
+
+        for gap in pauses {
+            let mid = (gap.range.lowerBound + gap.range.upperBound) / 2
+            let s = try XCTUnwrap(track.sample(at: mid))
+            // Kern des Fixes: am Stillstand 0 m/s statt Geister-Geschwindigkeit.
+            XCTAssertEqual(s.speed ?? -1, 0, accuracy: 1e-9)
+            // Kumulative Distanz darf nicht über die Lücke „weiterlaufen".
+            if let dBefore = gap.before.distance, let d = s.distance {
+                XCTAssertEqual(d, dBefore, accuracy: 1e-6)
+            }
+        }
+    }
+
+    /// Der **gefilmte Stopp** aus dem Nutzer-Report: bei Offset +2709 s zeigte der
+    /// Tacho ~7 km/h statt 0. Die 7-s-Auto-Pause-Lücke `2704…2711 s` hatte durch
+    /// GPS-Drift eine implizite Geschw. von 0,92 m/s und wurde mit der alten
+    /// 0,8-m/s-Schwelle als **Dropout** (Wert halten) fehlklassifiziert. Mit der
+    /// 1,4-m/s-Schwelle ist sie eine **Pause** → 0 km/h. Echte Dropouts derselben
+    /// Fahrt (8,4 & 12,3 m/s) bleiben Dropouts.
+    func testFilmedStopAtOffset2709IsPause() throws {
+        let track = try eveningRide()
+
+        let stop = try XCTUnwrap(
+            track.gaps.first { $0.range.contains(2707) },
+            "Erwartete Auto-Pause-Lücke um 2707 s")
+        XCTAssertEqual(stop.kind, .pause, "GPS-Drift-Stopp (impl. 0,92 m/s) muss Pause sein")
+
+        // Was der Overlay am Clip-Anfang zeigt (Video­zeit 0 bei Offset +2709).
+        let atClipStart = try XCTUnwrap(track.sample(at: 0, offset: 2709))
+        XCTAssertEqual(atClipStart.speed ?? -1, 0, accuracy: 1e-9,
+                       "Tacho am gefilmten Stopp muss 0 sein, keine Geister-Geschwindigkeit")
+
+        // Echte Bewegungs-Dropouts (großer Versatz) bleiben Dropouts.
+        let movingDropouts = track.gaps.filter { ($0.impliedSpeed ?? 0) > 5 }
+        XCTAssertFalse(movingDropouts.isEmpty)
+        XCTAssertTrue(movingDropouts.allSatisfy { $0.kind == .dropout })
     }
 }
 

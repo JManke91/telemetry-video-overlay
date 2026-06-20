@@ -270,8 +270,13 @@ auf längerem/event-reichem Clip.
 bessere Tier-2-Probe. Doppelnutzen: liefert auch Overlay-Daten ganz **ohne**
 externe GPX/FIT.
 
-**9.5 — GPS-Pfad-Matching (Tier 3).** `GPSPathMatcher`, sobald Kamera-GPS
-verfügbar ist (aus 9.4). Höchste Verlässlichkeit als Krönung.
+**9.5 — GPS-Pfad-/Punkt-Matching (Tier 3).** `GPSPathMatcher`, sobald ein voller
+Kamera-GPS-Track vorliegt (9.5a, aus 9.4); für das **iPhone** der
+**Einzelpunkt-Anker** (9.5b, ✅ 2026-06-19): die einzelne ISO-6709-Startkoordinate
+auf die GPX-Polyline projizieren → GPX-Zeit = wahre Video-Startzeit, uhren-unabhängig.
+Kern: `ISO6709` + `SinglePointAnchor` (rein/testbar) → Offset-**Stimme** für die
+Fusion (9.7). **Ehrliche Konfidenz**: scharfe Durchfahrt ⇒ hoch (korrigiert Drift),
+Stillstand am Start ⇒ ≈0 (bestätigt nur den Zeitstempel-Prior).
 
 **Empfohlener MVP-Schnitt:** **9.1 → 9.2 → 9.3** liefern bereits den
 „zuverlässigeren zweiten Mechanismus" für **alle** Kameras (auch GPS-lose). 9.4/9.5
@@ -391,20 +396,36 @@ bleiben rein/testbar; nur der Probe-Extraktor ist App-/Vision-Schicht.
   (Hochpass entfernt DC/GPS-Drift, Tiefpass bleibt unter Nyquist und erhält
   An-/Abbremsen + Kurven). Empirisch an echten Clips justieren; das alte 0,1–2,0-Hz
   bleibt nur für (späteres) High-Rate-IMU sinnvoll.
-- **9.6c — Robustheit: Mehrfenster-Konsens + Gates (Core).** Mehrere Fenster
-  (z. B. `[20,30,45,60] s`, Schritt ~10 s, nur `5 s < w < 0,9·Dauer`), je Fenster
-  ein Lag + Score; Kombination per **score-gewichtetem Median** (eine Fehlleitung
-  wird überstimmt). **Joint-Gate:** akzeptiere nur bei `peak ≥ 0,4` **und**
-  `PSR ≥ 3` **und** Lag-Streuung über Fenster `≤ 0,2 s`. **Varianz-Gate:**
-  Konstantfahrt-Fenster (z-Norm degeneriert) verwerfen.
+- **9.6c — Robustheit: Mehrfenster-Konsens + Gates (Core).** ✅ umgesetzt
+  (2026-06-19, `SignalCrossCorrelator.estimateConsensus`). Mehrere Fenster
+  (`[20,30,45,60] s`, Schritt 10 s, nur `5 s < w < 0,9·Dauer`; keine gültig →
+  ein Voll-Probe-Fenster), je Fenster ein Lag + Score; Kombination per
+  **score-gewichtetem Median** (eine Fehlleitung wird überstimmt). **Varianz-Gate:**
+  Fenster mit Streuung `< 0,1 · Streuung der vollen Probe` (Konstantfahrt, z-Norm
+  degeneriert) verwerfen. **Joint-Gate:** akzeptiere nur bei `peak ≥ 0,4` **und**
+  Lag-Streuung über Fenster `≤ 0,2 s`.
+  - **Korrektur ggü. der ursprünglichen Skizze (gemessen):** das geplante `PSR ≥ 3`
+    ist **gestrichen**. An sauberem vs. Rausch-Signal (je 33 Fenster) zeigt sich:
+    Lock → Peak 0,99 / PSR 2,3 / Streuung-MAD 0,02 s; Rauschen → Peak 0,76 /
+    PSR **3,2** / MAD **50 s**. Der 9.6b-Schmalband-Bandpass **invertiert die PSR**
+    (Rauschen erreicht über das breite Lag-Fenster eine *höhere* PSR als ein Lock),
+    macht sie also als Gate untauglich. Der reale Diskriminator ist die
+    **Lag-Streuung**, gemessen als **gewichtete MAD** (statt σ → robust gegen die
+    Ausreißer-Fenster, die der Median ohnehin überstimmt). PSR bleibt im `Consensus`
+    für die 9.6d-Konfidenz erhalten.
 - **9.6d — Konfidenz neu (Core).** An `imu_video_sync` orientiert:
   `score = 0,4·clip(peak) + 0,4·clip(PSR/3) + 0,2·clip(1 − stab/0,3)` mit
   `stab` = Lag-Streuung über Fenster. Labels ≥0,75 hoch / ≥0,55 mittel.
-- **9.6e — Hard-Stop-Event-Seeding (Core).** Den GPS-Speed-Nulldurchgang
-  (0→>0 bzw. >0→0) gegen den visuellen Bewegungsbeginn/-stopp (Frame-Differenz)
-  matchen → **Startwert** für die Kreuzkorrelation. Genau der `evening-ride`-Fall
-  (Quasi-Stopp am Clip-Anfang) — und ein eigenständiger Anker, wenn die Korrelation
-  zickt. (Hinweis aus der Praxis: GPS-Speed hinkt dem Video oft 2–3 s nach.)
+- **9.6e — Stop→Los-Event-Aligner (Core). ✅ (2026-06-19)** `StopGoEventAligner`
+  (rein/testbar, +9 Tests): den **visuellen Bewegungsbeginn** (Flow-Magnitude
+  überschreitet eine `rest→peak`-Schwelle nach einem Ruhe-Plateau, Rampen-Bestätigung
+  gegen Rausch-Peaks) gegen das **GPS-Departure** (Speed-Nulldurchgang **oder**
+  Auto-Pause-Lücken-Ende aus `TelemetryGaps`) matchen. Liefert **Offset *und*
+  Konfidenz** (Plateau- · Rampen-Schärfe · Departure-`span` · Eindeutigkeit) —
+  **eigenständiger Schätzer/Fusions-Stimme**, nicht bloß ein Korrelations-Seed. Genau
+  der `evening-ride`-Fall (Quasi-Stopp am Clip-Anfang). Der Praxis-Nachlauf (GPS-Speed
+  hinkt dem Video 2–3 s nach) ist als `gpsSpeedLag`-Option modelliert (Default `0`;
+  die Hysterese-Unschärfe trägt `span` → ehrlich niedrigere Konfidenz im Pausen-Fall).
 - **9.6f — Tier-0-Prior & Suchfenster (Core/App).** `VideoSync`/Coordinator: das
   Such-Fenster aus der Tabelle §8.3 ableiten (Kamera-Modell aus den Metadaten),
   zusätzlich ±1 h testen. Tier 0 als vertrauenswürdige Basis surface­n, nicht als
@@ -434,6 +455,60 @@ auch ein **hochfrequentes IMU-Signal** als bessere Tier-2-Probe — und nebenbei
 Overlay-Daten ohne externe GPX/FIT. **iPhone bleibt außen vor** (keine eingebettete
 Bewegung) → dort trägt Phase 9.6. DJI-**Drohnen** liefern `.SRT` statt IMU-Spur;
 Insta360-Gyro liegt im `.insv` (nicht `.LRV`).
+
+### 8.6 Befund: Zeitstempel-Offset = Geräte-Uhren-Drift (evening-ride, 2026-06-19)
+
+**Symptom (Nutzer-Report):** Der automatisch bestimmte Versatz lag bei **+2709,0 s**;
+ein manuell nachgezogener **+2701,5 s** synchronisierte Video und Telemetrie sichtbar
+besser (am bewegten Abschnitt: Video­zeit 13 s → Track 2714,5 s → 15 km/h, deckt sich
+mit der Tacho-Anzeige). Der Auto-Wert war also **~7,5 s zu spät**.
+
+**Ursache: Uhren-Drift zwischen den Geräten — NICHT die Aufnahme-Pause.** Forensik an
+`Tests/.../Fixtures/evening-ride.MOV` + `evening-ride.gpx`:
+
+- Der Zeitstempel-Offset ist **reine Absolut-Uhren-Arithmetik**, ohne jeden Bezug auf
+  Samples, Lücken oder Pausen:
+  `autoOffset = creationDate(Video) − startDate(Track) = 16:55:34Z (iPhone) − 16:10:25Z
+  (erster GPS-Punkt) = exakt 2709,0 s`.
+- **Die Pause kann den Offset nicht verursachen.** GPX-Zeitstempel sind **absolut, nicht
+  kumulativ**: der Parser speichert `sample.time = punktDatum − startDate`, die 7-s-Auto-
+  Pause-Lücke (`2704…2711 s`) bleibt also als **7-s-Lücke** auf der Zeitachse erhalten
+  (das Sample nach der Lücke liegt bei t=2711, nicht 2704) — **keine Stauchung**. Nur
+  wenn man (fälschlich) verstrichene/kumulative Zeit nutzte, würden Post-Lücken-Samples
+  um 7 s verrutschen — tun sie aber nicht. Dass die Lücke (~7 s) ≈ dem Offset-Fehler
+  (~7,5 s) ist, ist **Zufall**.
+- **Physik-Beweis für Uhren-Drift:** Ein Videoframe kann nicht *vor* Aufnahmebeginn
+  existieren. Der korrekte Offset (+2701,5) legt Frame 0 auf GPS-Zeit **16:55:26,5Z** —
+  also **7,5 s vor** dem iPhone-eigenen Aufnahme-Zeitstempel (16:55:34). Das ist nur
+  konsistent, wenn die **iPhone-Uhr ~7,5 s vor** der Garmin-GPS-UTC-Uhr lief.
+- **Konsequenz:** Aus Zeitstempeln allein ist dieser Rest **nicht** korrigierbar (die
+  Drift ist unbekannt). Genau dafür existiert der inhaltsbasierte Tier 2.
+
+**Inhaltsbasierter Auto-Sync gemessen (gleicher Clip, voller Pipeline-Lauf):** beide
+Probe-Kanäle liegen **50–110 s daneben** bei **niedriger** Konfidenz —
+Magnitude → 2819,9 (conf 0,22), Pan → 2653,5 (conf 0,40), je nur **1 Fenster**
+(26-s-Clip ⇒ Einzelfenster-Fallback). Ein **26-s-Clip gegen einen 2,7-h-Track** trägt zu
+wenig markante Bewegung; die breite Lag-Suche trifft Nebenmaxima. Die App verhält sich
+korrekt: niedrige Konfidenz ⇒ kein Auto-Snap, der Zeitstempel-Prior bleibt stehen. Auch
+**Hard-Stop-Seeding (9.6e) ist hier wackelig**: Garmin-Auto-Pause-Hysterese ⇒ die
+GPX-Lücke deckt sich nicht sauber mit dem *visuellen* Stopp (Stopp-Alignment landet eher
+~2707 als ~2701,5).
+
+**Fazit / Optionen (Stand offen, Entscheidung beim Nutzer):** Dieser Fall — kurzer Clip
++ externes GPS + ~7,5 s Uhren-Drift — ist der harte, den auch kommerzielle Tools dem
+**manuellen Slider** überlassen. Echte Verbesserungen: **(1)** eingebettete Telemetrie
+(9.4, gleiche Uhr → keine Drift); **(2)** Ein-Klick-**Stopp-Anker** (Nutzer markiert den
+Stopp-Frame → Offset schnappt auf die nächste Telemetrie-Pause; deterministisch,
+uhren-unabhängig); **(3)** automatisches 9.6e (laut Messung hier unsicher).
+
+> **Breadcrumb / Korrektur zu §8.5:** Die dortige Annahme „iPhone bleibt außen vor
+> (keine eingebettete Bewegung)" stimmt **so nicht**: die iPhone-16-Pro-Max-Fixture
+> enthält **6 `mebx`-Timed-Metadata-Spuren** (Core Media Metadata, auf der Video-Uhr).
+> Inhalt noch **nicht verifiziert** (Orientierung/Stabilisierung/Gesichter? evtl.
+> kontinuierliche Kamera-Attitude/Gyro?). Falls eine Spur **kontinuierliche
+> Bewegungsdaten** trägt, wäre das ein sauberes, uhren-gleiches Sync-Signal (Gyro-
+> Gierrate ↔ GPX-Turn-Rate) — potenziell der robuste Pfad auch für iPhone-Clips. Vor
+> 9.4 also die `mebx`-Identifier/Inhalte prüfen (AVAsset-Metadata-Spuren auslesen).
 
 ---
 

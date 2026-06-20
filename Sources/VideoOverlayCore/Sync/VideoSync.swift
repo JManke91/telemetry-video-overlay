@@ -77,4 +77,24 @@ public struct VideoSync: Equatable, Sendable {
     public static func autoOffset(videoStart: Date, trackStart: Date) -> TimeInterval {
         videoStart.timeIntervalSince(trackStart)
     }
+
+    /// Phase 9.4 Tier 1: wählt die verlässlichste Video-Startzeit als Sync-Anker
+    /// und berechnet den Offset. Bevorzugt die **eingebettete GPS-UTC** (gleiche,
+    /// driftfreie Uhr wie die Frames) vor dem Container-`creationDate` (driftende
+    /// Kamera-RTC). `nil`, wenn kein Anker existiert.
+    ///
+    /// Wichtiger Sonderfall: Wenn der eingebettete GPS-Track als Overlay-Track
+    /// übernommen wurde (kein externer GPX/FIT), gilt
+    /// `embeddedGPSUTC == trackStart` → Offset = 0, korrekt — das Video und der
+    /// Track teilen dieselbe Uhr, kein Versatz nötig. Das alte `creationDate`-
+    /// basierte Verfahren lieferte dort einen fehlerhaften Nicht-null-Offset.
+    public static func autoOffset(
+        embeddedGPSUTC: Date?,
+        creationDate: Date?,
+        trackStart: Date
+    ) -> TimeInterval? {
+        let anchor = embeddedGPSUTC ?? creationDate
+        guard let anchor else { return nil }
+        return autoOffset(videoStart: anchor, trackStart: trackStart)
+    }
 }

@@ -16,19 +16,23 @@ extension TelemetryTrack {
     /// - Parameters:
     ///   - videoTime: Abspielposition relativ zum Videostart in Sekunden.
     ///   - offset: Sync-Offset in Sekunden (siehe oben).
-    ///   - maxGap: Überschreitet der zeitliche Abstand der beiden umgebenden
-    ///     Samples diesen Wert (z.B. GPS-Ausfall oder pausierte Aufnahme), wird
-    ///     **nicht** interpoliert, sondern auf das zeitlich nähere Sample
-    ///     gerundet. Verhindert sinnlose lineare „Geisterfahrten" über Lücken.
-    ///     Default 30 s — deutlich über normaler 1-Hz-Abtastung, fängt also nur
-    ///     echte Lücken/Pausen ab.
     /// - Returns: Interpolierter Sample (mit `time == videoTime + offset`),
     ///   an den Rändern der zeitlich nächste Endpunkt (geclamped),
     ///   oder `nil`, wenn der Track leer ist.
+    ///
+    /// **Lücken-bewusst (Phase 10.2):** Fällt die Abfragezeit in eine vom Detektor
+    /// (`TelemetryGaps`, vorberechnet in `gaps`) erkannte Aufnahme-Lücke, wird
+    /// **nicht** linear interpoliert (das ergäbe eine Geister-Geschwindigkeit über
+    /// einen Stillstand/Dropout):
+    /// - **`.pause`** → synthetisiertes **Stand-Sample**: speed/cadence/power = 0;
+    ///   Position/Distanz/Höhe/Grade auf `before` eingefroren; HR linear `before↔after`
+    ///   überbrückt. (Behebt den sichtbaren Tacho-Fehler am gefilmten Stopp.)
+    /// - **`.dropout`** → das zeitlich nähere reale Sample **halten** (kein erfundener
+    ///   Wert über den GPS-Ausfall).
+    /// Die Korrektur entsteht rein beim Lesen; `samples` bleibt unangetastet.
     public func sample(
         at videoTime: TimeInterval,
-        offset: TimeInterval = 0,
-        maxGap: TimeInterval = 30
+        offset: TimeInterval = 0
     ) -> TelemetrySample? {
         guard let first = samples.first, let last = samples.last else { return nil }
 
@@ -47,12 +51,20 @@ extension TelemetryTrack {
         let span = b.time - a.time
         guard span > 0 else { return a }
 
-        // Lücke: nicht interpolieren, näheres Sample nehmen.
-        if span > maxGap {
-            return (t - a.time) <= (b.time - t) ? a : b
+        let fraction = (t - a.time) / span
+
+        // Lücken-bewusst: nur im echten Inneren des Brackets (an den Sample-Zeiten
+        // selbst liefern wir den realen Messwert, nicht das Synthetikum).
+        if fraction > 0, fraction < 1,
+           let gap = TelemetryGaps.gap(containing: t, in: gaps) {
+            switch gap.kind {
+            case .pause:
+                return Self.standstillSample(in: gap, at: t)
+            case .dropout:
+                return fraction <= 0.5 ? a : b
+            }
         }
 
-        let fraction = (t - a.time) / span
         return Self.interpolated(a, b, fraction: fraction, time: t)
     }
 
@@ -119,6 +131,29 @@ extension TelemetryTrack {
             heartRate: lerp(a.heartRate, b.heartRate, f),
             power: lerp(a.power, b.power, f),
             cadence: lerp(a.cadence, b.cadence, f)
+        )
+    }
+
+    /// Synthetisiertes **Stand-Sample** für eine Abfragezeit innerhalb einer
+    /// `.pause`-Lücke: die **Raten** (speed/cadence/power) auf 0, die **kumulativen**
+    /// Felder (Position/Distanz/Höhe/Grade) auf den Stand **vor** der Pause
+    /// eingefroren, die Herzfrequenz linear über die Lücke überbrückt (sinkt im Stand
+    /// realistisch — vertretbare Näherung, vgl. `docs/TELEMETRY_GAPS.md` §5).
+    static func standstillSample(in gap: TelemetryGaps.Gap, at t: TimeInterval) -> TelemetrySample {
+        let a = gap.before
+        let b = gap.after
+        let span = b.time - a.time
+        let f = span > 0 ? (t - a.time) / span : 0
+        return TelemetrySample(
+            time: t,
+            coordinate: a.coordinate,
+            altitude: a.altitude,
+            speed: 0,
+            distance: a.distance,
+            grade: a.grade,
+            heartRate: lerp(a.heartRate, b.heartRate, f),
+            power: 0,
+            cadence: 0
         )
     }
 

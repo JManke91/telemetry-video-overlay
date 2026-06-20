@@ -15,6 +15,12 @@ VideoOverlay.xcodeproj/
 # Phase-7-Release-Artefakte (Archive, exportierte/notarisierte .app, .zip)
 dist/
 
+# Rust-Helfer (telemetry-extractor): Build-Artefakte & gebautes Binary.
+# Quelle = tools/telemetry-extractor/src; Binary baut scripts/build-telemetry-helper.sh.
+# Cargo.lock wird bewusst committet (reproduzierbarer Helfer-Build).
+tools/telemetry-extractor/target/
+tools/telemetry-extractor/dist/
+
 # macOS
 .DS_Store
 

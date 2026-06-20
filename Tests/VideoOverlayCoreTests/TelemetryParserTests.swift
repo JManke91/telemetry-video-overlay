@@ -1,5 +1,6 @@
 import XCTest
 import CoreLocation
+import FitDataProtocol
 @testable import VideoOverlayCore
 
 final class TelemetryParserTests: XCTestCase {
@@ -78,6 +79,72 @@ final class TelemetryParserTests: XCTestCase {
         XCTAssertTrue(TelemetryDerivation.hasField(track.samples, \.cadence), "FIT sollte Cadence liefern")
         XCTAssertTrue(TelemetryDerivation.hasField(track.samples, \.altitude), "FIT sollte Höhe liefern")
         XCTAssertTrue(track.samples.contains { $0.coordinate != nil }, "FIT sollte Position liefern")
+    }
+
+    // MARK: - FIT Timer-Events / Pausen (Phase 10.3)
+
+    func testFITDerivesKnownPausesFromTimerEvents() throws {
+        // Die Garmin-Edge-Fixture enthält Timer-Events (Auto-Pause). Der Parser muss
+        // daraus explizite Pausen-Intervalle ableiten (≠ nil) und jede Record-Lücke
+        // als Pause klassifizieren (die Records ruhen genau während der Timer-Pause).
+        let track = try FITTelemetryParser().parse(contentsOf: fitURL)
+        let pauses = try XCTUnwrap(track.knownPauses, "FIT mit Timer-Events sollte knownPauses liefern")
+        XCTAssertFalse(pauses.isEmpty, "Diese Fahrt hat Auto-Pausen")
+        XCTAssertFalse(track.gaps.isEmpty, "Pausen erzeugen Record-Lücken")
+        XCTAssertTrue(track.gaps.allSatisfy { $0.kind == .pause },
+                      "Mit FIT-Timer-Events sind alle Record-Lücken Pausen, keine Dropouts")
+    }
+
+    func testFITStandstillSampleAtPause() throws {
+        // An einer erkannten Pause liefert die Interpolation 0 statt Geister-Speed.
+        let track = try FITTelemetryParser().parse(contentsOf: fitURL)
+        let pauseGap = try XCTUnwrap(track.gaps.first { $0.kind == .pause })
+        let mid = (pauseGap.range.lowerBound + pauseGap.range.upperBound) / 2
+        // `sample(at:)` nimmt Videozeit; offset 0 → Track-Zeit == Videozeit.
+        let sample = try XCTUnwrap(track.sample(at: mid))
+        XCTAssertEqual(sample.speed, 0, "Geschwindigkeit an der Pause = 0")
+    }
+
+    // MARK: - knownPauses-Ableitung (synthetische Timer-Events)
+
+    private func timerEvent(_ offset: TimeInterval, _ type: EventType, startDate: Date) -> EventMessage {
+        EventMessage(timeStamp: FitTime(date: startDate.addingTimeInterval(offset)),
+                     event: .timer, eventType: type)
+    }
+
+    func testKnownPausesPairsStopToStart() {
+        let start = Date(timeIntervalSince1970: 1_000_000_000)
+        let events = [
+            timerEvent(0, .start, startDate: start),
+            timerEvent(10, .stopAll, startDate: start),   // Pause-Beginn
+            timerEvent(25, .start, startDate: start),      // Pause-Ende → 10...25
+            timerEvent(40, .stop, startDate: start),       // zweite Pause
+            timerEvent(50, .start, startDate: start)       // → 40...50
+        ]
+        let pauses = FITTelemetryParser.knownPauses(from: events, startDate: start)
+        XCTAssertEqual(pauses, [10.0...25.0, 40.0...50.0])
+    }
+
+    func testKnownPausesNilWithoutTimerEvents() {
+        // Keine Timer-Events → nil (Detektor fällt auf die Heuristik zurück).
+        XCTAssertNil(FITTelemetryParser.knownPauses(from: [], startDate: Date()))
+    }
+
+    func testKnownPausesEmptyWhenNoStops() {
+        // Timer-Events vorhanden, aber nur Starts → leere (≠ nil) Liste.
+        let start = Date(timeIntervalSince1970: 1_000_000_000)
+        let events = [timerEvent(0, .start, startDate: start)]
+        XCTAssertEqual(FITTelemetryParser.knownPauses(from: events, startDate: start), [])
+    }
+
+    func testKnownPausesIgnoresDanglingStopAtEnd() {
+        // Ein abschließender Stop ohne folgenden Start (Aufnahme-Ende) ist keine Pause.
+        let start = Date(timeIntervalSince1970: 1_000_000_000)
+        let events = [
+            timerEvent(0, .start, startDate: start),
+            timerEvent(100, .stopAll, startDate: start)   // kein Start danach
+        ]
+        XCTAssertEqual(FITTelemetryParser.knownPauses(from: events, startDate: start), [])
     }
 
     // MARK: - Cross-Validierung (dieselbe Fahrt in beiden Formaten)

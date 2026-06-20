@@ -84,9 +84,28 @@ extension MotionSignal {
         }
     }
 
-    /// Geschwindigkeitskanal (m/s) direkt aus `sample.speed`.
+    /// Geschwindigkeitskanal (m/s) aus `sample.speed`.
+    ///
+    /// **Pausen-bewusst (Phase 10.4):** An jeder als `.pause` erkannten Aufnahme-Lücke
+    /// fehlt in den Roh-Samples der Stillstand — Garmin Auto-Pause schreibt die 0 km/h
+    /// gar nicht, es bleibt nur eine Zeitlücke. Für die Kreuzkorrelation wird der
+    /// **0-km/h-Boden** hier ins Referenzsignal eingesetzt: zwei synthetische 0-Punkte
+    /// knapp innerhalb der Lücke erzeugen die markante Stopp→Anfahr-Flanke, an der der
+    /// Auto-Sync ankert (der `evening-ride`-Fall: Quasi-Stopp am Clip-Anfang, ohne den
+    /// die Korrelation kein 0-Ereignis zum Ausrichten hat). `.dropout`-Lücken bleiben
+    /// unangetastet — dort fuhr der Fahrer weiter, es gibt keinen Stillstand.
     static func speed(from track: TelemetryTrack) -> MotionSignal {
-        from(track.samples.map { ($0.time, $0.speed) })
+        var raw: [(TimeInterval, Double?)] = track.samples.map { ($0.time, $0.speed) }
+        for gap in track.gaps where gap.kind == .pause {
+            // Innerhalb der Lücke gibt es per Definition keine Samples. Die 0-Punkte
+            // knapp innen (≤ ¼ der Lückendauer von den Rändern) lassen den
+            // Resampler V→0→V interpolieren → scharfe Stopp-/Anfahr-Flanke statt
+            // der bisherigen Geister-Geschwindigkeit quer durch die Lücke.
+            let inset = min(1.0, gap.duration / 4)
+            raw.append((gap.range.lowerBound + inset, 0))
+            raw.append((gap.range.upperBound - inset, 0))
+        }
+        return from(raw)
     }
 
     /// |Beschleunigung| = |dv/dt| über zentrale Differenzen der Geschwindigkeit.

@@ -1,6 +1,27 @@
 import SwiftUI
 
+/// Einstieg: schaltet vor dem GUI in den **temporären** Auto-Sync-Sondenmodus,
+/// wenn `--autosync-probe <video> <telemetrie>` übergeben wird (Entwickler-Messung,
+/// siehe `AutoSyncProbe`). Sonst startet die normale SwiftUI-App.
 @main
+enum AppEntry {
+    static func main() {
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--autosync-probe"), args.count >= i + 3 {
+            let video = URL(fileURLWithPath: args[i + 1])
+            let telemetry = URL(fileURLWithPath: args[i + 2])
+            // Main-RunLoop laufen lassen (nicht blockieren) — manche AVFoundation-
+            // Callbacks brauchen den Main-Thread; die Task ruft am Ende exit(0).
+            Task {
+                await AutoSyncProbe.run(video: video, telemetry: telemetry)
+                exit(0)
+            }
+            RunLoop.main.run()
+        }
+        VideoOverlayApp.main()
+    }
+}
+
 struct VideoOverlayApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 

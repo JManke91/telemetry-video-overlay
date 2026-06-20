@@ -210,6 +210,101 @@ final class SignalCrossCorrelatorTests: XCTestCase {
         XCTAssertEqual(out[5], 5, accuracy: 1e-9)
         XCTAssertEqual(out.last ?? .nan, 10, accuracy: 1e-9)
     }
+
+    // MARK: - Mehrfenster-Konsens + Gates (Phase 9.6c)
+
+    func testConsensusRecoversLagAndAccepts() {
+        // Sauberer, deckungsgleicher Lock → alle Fenster einig → Joint-Gate besteht.
+        let fs = 10.0
+        let trueOffset = 2.0
+        let probe = makeSignal(duration: 120, fs: fs) { self.eventfulValue($0) }
+        let reference = makeSignal(duration: 120, fs: fs) { self.eventfulValue($0 - trueOffset) }
+
+        let c = try! XCTUnwrap(SignalCrossCorrelator.estimateConsensus(
+            reference: reference, probe: probe, options: .init(maxLag: 30)))
+        XCTAssertEqual(c.offset, trueOffset, accuracy: 0.1)
+        XCTAssertTrue(c.accepted)
+        XCTAssertLessThan(c.lagSpread, 0.2)        // Fenster sind sich einig
+        XCTAssertGreaterThan(c.windowCount, 5)     // mehrere Fenster haben beigetragen
+        XCTAssertGreaterThan(c.confidence, 0.45)   // mindestens „mittel"
+    }
+
+    func testConsensusMedianOutvotesSingleMisleadingWindow() {
+        // Der gewichtete Median darf von einzelnen Ausreißer-Fenstern nicht
+        // weggezogen werden — und die MAD-Streuung bleibt klein.
+        let fs = 10.0
+        let trueOffset = -3.5
+        let probe = makeSignal(duration: 120, fs: fs) { self.eventfulValue($0) }
+        let reference = makeSignal(duration: 120, fs: fs) { self.eventfulValue($0 - trueOffset) }
+
+        let c = try! XCTUnwrap(SignalCrossCorrelator.estimateConsensus(
+            reference: reference, probe: probe, options: .init(maxLag: 30)))
+        XCTAssertEqual(c.offset, trueOffset, accuracy: 0.1)
+        XCTAssertTrue(c.accepted)
+    }
+
+    func testConsensusRejectsNoiseViaLagSpread() {
+        // Unabhängiges Rauschen → die Fenster locken auf verschiedene Lags →
+        // große MAD-Streuung → Joint-Gate scheitert → niedrige Konfidenz.
+        // (Genau die Falsch-Lock-Abweisung, die der 9.6b-Schmalband-Bandpass dem
+        // Einzelfenster genommen hatte; PSR taugt dort nicht mehr als Gate.)
+        var seedA: UInt64 = 0x1234_5678
+        var seedB: UInt64 = 0x9876_5432
+        func rng(_ s: inout UInt64) -> Double {
+            s = s &* 6364136223846793005 &+ 1442695040888963407
+            return Double(s >> 11) / Double(1 << 53) * 2 - 1
+        }
+        let fs = 10.0
+        let reference = makeSignal(duration: 120, fs: fs) { _ in rng(&seedA) }
+        let probe = makeSignal(duration: 120, fs: fs) { _ in rng(&seedB) }
+
+        let c = try! XCTUnwrap(SignalCrossCorrelator.estimateConsensus(
+            reference: reference, probe: probe, options: .init(maxLag: 30)))
+        XCTAssertFalse(c.accepted)
+        XCTAssertGreaterThan(c.lagSpread, 0.2)
+        XCTAssertEqual(VideoSync.confidenceLevel(c.confidence), .low)
+    }
+
+    func testConsensusFallsBackToSingleWindowForShortClip() {
+        // Probe zu kurz für die [20,30,45,60]-Fenster (0,9·Dauer < 20) → ein
+        // Voll-Probe-Fenster, dennoch ein verwertbarer, akzeptierter Lock.
+        let fs = 10.0
+        let trueOffset = 1.0
+        let probe = makeSignal(duration: 18, fs: fs) { self.eventfulValue($0) }
+        let reference = makeSignal(duration: 60, fs: fs) { self.eventfulValue($0 - trueOffset) }
+
+        let c = try! XCTUnwrap(SignalCrossCorrelator.estimateConsensus(reference: reference, probe: probe))
+        XCTAssertEqual(c.windowCount, 1)
+        XCTAssertEqual(c.offset, trueOffset, accuracy: 0.15)
+        XCTAssertTrue(c.accepted)
+    }
+
+    func testWeightedMedianPicksWeightedCrossing() {
+        // Gewicht liegt klar auf 10 → gewichteter Median = 10, nicht der
+        // ungewichtete Median (≈5).
+        let m = SignalCrossCorrelator.weightedMedian([1, 5, 10], weights: [0.1, 0.1, 5.0])
+        XCTAssertEqual(m, 10, accuracy: 1e-9)
+    }
+
+    func testWeightedMedianFallsBackToPlainMedianAtZeroWeight() {
+        let m = SignalCrossCorrelator.weightedMedian([3, 1, 2], weights: [0, 0, 0])
+        XCTAssertEqual(m, 2, accuracy: 1e-9)   // ungewichteter Median von {1,2,3}
+    }
+
+    func testWeightedMADIgnoresOutliers() {
+        // Ein einzelner weit entfernter Wert verschiebt die MAD kaum.
+        let values: [Double] = [2.0, 2.01, 1.99, 2.0, 50.0]
+        let mad = SignalCrossCorrelator.weightedMAD(values, weights: [1, 1, 1, 1, 1], center: 2.0)
+        XCTAssertLessThan(mad, 0.05)
+    }
+
+    func testSliceRezeroesTimeAxis() {
+        let signal = MotionSignal(points: (0..<100).map { .init(t: Double($0) * 0.5, value: Double($0)) })
+        let w = SignalCrossCorrelator.slice(signal, from: 10, length: 5)
+        XCTAssertEqual(w.points.first?.t ?? .nan, 0, accuracy: 1e-9)        // re-genullt
+        XCTAssertEqual(w.points.first?.value ?? .nan, 20, accuracy: 1e-9)   // t=10 → Index 20
+        XCTAssertEqual(w.points.last?.t ?? .nan, 5, accuracy: 1e-9)
+    }
 }
 
 final class MotionSignalTests: XCTestCase {
@@ -242,6 +337,65 @@ final class MotionSignalTests: XCTestCase {
         let signal = MotionSignal.reference(from: track, channel: .speed)
         XCTAssertEqual(signal.points.count, 5)
         XCTAssertEqual(signal.points.map(\.value), [0, 1, 2, 3, 4])
+    }
+
+    func testSpeedChannelInjectsPauseFloor() {
+        // Phase 10.4: Bewegung → 8-s-Stillstand-Lücke (kaum Positionsänderung →
+        // Pause) → wieder Bewegung. Roh fehlt die 0 km/h (Auto-Pause schreibt sie
+        // nicht); der Builder muss den 0-Boden in die Lücke einsetzen.
+        var samples: [TelemetrySample] = []
+        for i in 0...2 {
+            samples.append(TelemetrySample(
+                time: TimeInterval(i),
+                coordinate: .init(latitude: 48.0, longitude: 11.0 + Double(i) * 1e-4),
+                speed: 10))
+        }
+        // Lücke t=2 → t=10: Position quasi unverändert → Stillstand.
+        let standstill = samples[2].coordinate!
+        for i in 0...2 {
+            samples.append(TelemetrySample(
+                time: TimeInterval(10 + i),
+                coordinate: .init(latitude: standstill.latitude,
+                                  longitude: standstill.longitude + Double(i) * 1e-4),
+                speed: 10))
+        }
+        let track = TelemetryTrack(samples: samples, startDate: Date())
+        XCTAssertEqual(track.gaps.count, 1)
+        XCTAssertEqual(track.gaps.first?.kind, .pause)
+
+        let signal = MotionSignal.reference(from: track, channel: .speed)
+        // Genau zwei eingesetzte 0-Punkte (alle realen Samples = 10 m/s) …
+        let zeros = signal.points.filter { $0.value == 0 }
+        XCTAssertEqual(zeros.count, 2)
+        // … und sie liegen zeitlich **innerhalb** der Lücke (relative Achse: erster
+        // Sample bei t=0 → before rel 2 s, after rel 10 s).
+        for z in zeros {
+            XCTAssertGreaterThan(z.t, 2)
+            XCTAssertLessThan(z.t, 10)
+        }
+    }
+
+    func testSpeedChannelLeavesDropoutGapAlone() {
+        // Phase 10.4: gleiche 8-s-Lücke, aber ~2 km weiter (Fahrer fuhr weiter) →
+        // Dropout, **kein** 0-Boden — sonst täuschte das Signal einen Stopp vor.
+        var samples: [TelemetrySample] = []
+        for i in 0...2 {
+            samples.append(TelemetrySample(
+                time: TimeInterval(i),
+                coordinate: .init(latitude: 48.0, longitude: 11.0 + Double(i) * 1e-4),
+                speed: 10))
+        }
+        for i in 0...2 {
+            samples.append(TelemetrySample(
+                time: TimeInterval(10 + i),
+                coordinate: .init(latitude: 48.02, longitude: 11.0 + Double(i) * 1e-4),
+                speed: 10))
+        }
+        let track = TelemetryTrack(samples: samples, startDate: Date())
+        XCTAssertEqual(track.gaps.first?.kind, .dropout)
+
+        let signal = MotionSignal.reference(from: track, channel: .speed)
+        XCTAssertFalse(signal.points.contains { $0.value == 0 })
     }
 
     func testAccelerationChannelMagnitude() {

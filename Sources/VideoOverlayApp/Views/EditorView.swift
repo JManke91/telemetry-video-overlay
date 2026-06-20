@@ -8,8 +8,6 @@ struct EditorView: View {
     @Environment(ProjectViewModel.self) private var project
 
     @State private var controller = PreviewController()
-    /// Lief die Wiedergabe vor dem Scrubben? (zum Fortsetzen nach dem Loslassen)
-    @State private var wasPlayingBeforeScrub = false
     /// Overlay-Anpassungs-Inspector eingeblendet? (Phase 8.1)
     @State private var showsInspector = false
     /// Layout-Bearbeitungsmodus aktiv? Blendet die Drag-Handles ein (Phase 8.2b).
@@ -22,6 +20,8 @@ struct EditorView: View {
     @State private var autoSyncTask: Task<Void, Never>?
     /// Einmaliger Hinweis beim ersten Betreten des Layout-Modus (persistiert).
     @AppStorage("hasSeenLayoutEditHint") private var hasSeenLayoutEditHint = false
+    /// Einmaliger Onboarding-Coach für den geführten Sync (persistiert).
+    @AppStorage("hasSeenSyncHint") private var hasSeenSyncHint = false
 
     var body: some View {
         Group {
@@ -117,15 +117,33 @@ struct EditorView: View {
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+            controlsColumn
+        }
+        .padding(20)
+    }
+
+    /// Alle Bedienelemente unter dem Video (Hinweise, Sync-Zeitachse, Sync-Panel,
+    /// Preset-Picker). Jeder enthaltene View meldet eine **endliche** Höhe (der
+    /// frühere Layout-Bruch kam vom einzeiligen Caption-Text in `SyncTimelineView`,
+    /// nicht von dieser Spalte) → das `maxHeight:.infinity`-Video nimmt nur den Rest.
+    @ViewBuilder
+    private var controlsColumn: some View {
+        VStack(spacing: 16) {
             if isEditingLayout && !hasSeenLayoutEditHint {
                 LayoutEditHint { hasSeenLayoutEditHint = true }
             }
 
-            transportControls
+            if project.hasTelemetry && hasSpeedTrack && !hasSeenSyncHint {
+                SyncCoachCard { hasSeenSyncHint = true }
+            }
+
+            // Phase 9.8: vereinheitlichte Zeitachse — Scrubber + GPS-Kurve teilen
+            // sich eine Geometrie und einen Abspielkopf (Transport inklusive).
+            SyncTimelineView(controller: controller)
 
             if project.hasTelemetry {
-                presetPicker
                 syncControls
+                presetPicker
             } else {
                 Label(
                     "Kein Telemetrie-Track geladen — Overlay zeigt Platzhalterwerte.",
@@ -135,36 +153,11 @@ struct EditorView: View {
                 .foregroundStyle(.secondary)
             }
         }
-        .padding(20)
     }
 
-    private var transportControls: some View {
-        HStack(spacing: 16) {
-            Button(action: controller.togglePlayPause) {
-                Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.title2)
-                    .frame(width: 28)
-            }
-            .buttonStyle(.borderless)
-            .keyboardShortcut(.space, modifiers: [])
-
-            Text(TelemetryFormat.duration(controller.currentTime))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-
-            Slider(value: scrubBinding, in: 0...max(controller.duration, 0.1)) { editing in
-                if editing {
-                    wasPlayingBeforeScrub = controller.isPlaying
-                    controller.pause()
-                } else if wasPlayingBeforeScrub {
-                    controller.play()
-                }
-            }
-
-            Text(TelemetryFormat.duration(controller.duration))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-        }
+    /// Führt der geladene Track ein Tempo-Signal? (steuert Kurve & Onboarding).
+    private var hasSpeedTrack: Bool {
+        project.trackSamples.contains { $0.speed != nil }
     }
 
     /// Overlay-Stil-Umschalter (Claude-Design-Presets). Ein Preset ist eine
@@ -217,51 +210,19 @@ struct EditorView: View {
         )
     }
 
-    /// Sync-Feinabgleich direkt am Preview: Der Offset wirkt sofort aufs Overlay,
-    /// kein Hin- und Herwechseln zwischen Import und Editor mehr.
+    /// Sync-Steuerung direkt am Preview (Phase 9.8): kompakte Auto-Zeile +
+    /// Klartext-Feinabgleich. Der Offset wirkt sofort aufs Overlay.
     @ViewBuilder
     private var syncControls: some View {
-        @Bindable var project = project
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Sync")
+                .font(.callout.weight(.semibold))
 
-        VStack(alignment: .leading, spacing: 8) {
-            autoSyncControls
+            autoSyncRow
 
-            VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Sync-Feinabgleich")
-                if project.canAutoSync {
-                    Text("· Auto \(TelemetryFormat.signedSeconds(project.autoOffset))")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text("Offset \(TelemetryFormat.signedSeconds(project.sync.totalOffset))")
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                Button("Zurücksetzen", action: project.resetManualOffset)
-                    .buttonStyle(.link)
-                    .disabled(project.manualOffset == 0)
-            }
-            .font(.callout)
+            Divider()
 
-            // Der Slider regelt nur den manuellen Anteil; `manualOffset = 0`
-            // entspricht exakt dem Auto-Sync (= Slidermitte, da Bereich symmetrisch).
-            VStack(spacing: 2) {
-                Slider(value: $project.manualOffset, in: -120...120, step: 0.1)
-                    .overlay(alignment: .center) {
-                        if project.canAutoSync {
-                            Rectangle()
-                                .fill(.primary.opacity(0.45))
-                                .frame(width: 1.5, height: 16)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                if project.canAutoSync {
-                    Text("↑ Auto-Sync")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                }
-            }
+            fineAdjustRow
 
             if project.hasCoverageWarning {
                 Label(
@@ -271,49 +232,132 @@ struct EditorView: View {
                 .font(.caption)
                 .foregroundStyle(.orange)
             }
+
+            autoSyncResultDetail
+        }
+    }
+
+    /// Auto-Sync-Zeile: Basis („Ausgerichtet via …") links, die uhren-unabhängige
+    /// Bewegungs-Verfeinerung (Button/Fortschritt/Konfidenz) rechts.
+    @ViewBuilder
+    private var autoSyncRow: some View {
+        HStack(spacing: 8) {
+            if project.canAutoSync {
+                Image(systemName: project.syncBaseIsEmbeddedUTC ? "location.fill" : "clock")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("Ausgerichtet via \(project.syncBaseIsEmbeddedUTC ? "GPS-Zeit (Kamera)" : "Zeitstempel")")
+                    .font(.callout)
+            }
+            Spacer()
+            autoSyncButton
+        }
+    }
+
+    /// Datenbasierte Verfeinerung (Tier 2): analysiert die Videobewegung
+    /// uhren-unabhängig gegen die Telemetrie. Bei ausreichender Konfidenz snappt
+    /// der Offset automatisch; bei niedriger Konfidenz warnt `autoSyncResultDetail`
+    /// ehrlich (kein blinder Lock).
+    @ViewBuilder
+    private var autoSyncButton: some View {
+        if project.canRunAutoSync {
+            if project.isAutoSyncing {
+                HStack(spacing: 10) {
+                    ProgressView(value: project.autoSyncProgress)
+                        .progressViewStyle(.linear)
+                        .frame(width: 90)
+                    Text("\(Int((project.autoSyncProgress * 100).rounded())) %")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Button("Abbrechen") { autoSyncTask?.cancel() }
+                        .buttonStyle(.link)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    if let level = project.detectedConfidenceLevel {
+                        autoSyncResultLabel(level: level)
+                    }
+                    Button {
+                        autoSyncTask = Task { await project.autoDetectSync() }
+                    } label: {
+                        Label("Aus Bewegung", systemImage: "wand.and.stars")
+                    }
+                    .controlSize(.small)
+                    .help("Verfeinert den Sync uhren-unabhängig: vergleicht die Bewegung von Video (bzw. Kamera-IMU) und Telemetrie")
+                }
             }
         }
     }
 
-    /// Datenbasierter Auto-Sync (Phase 9.3, Tier 2: Kreuzkorrelation der
-    /// Bewegungssignale). Ein Klick analysiert die Videobewegung uhren-unabhängig
-    /// gegen die Telemetrie. Bei ausreichender Konfidenz wird der Slider
-    /// automatisch gesnappt; bei niedriger Konfidenz wird **ehrlich gewarnt** und
-    /// das Übernehmen dem Nutzer überlassen (kein blinder Lock).
+    /// Klartext-Feinabgleich (Phase 9.8): nennt das **bewegte Objekt + Richtung +
+    /// Frames** statt eines nackten Vorzeichens (vermeidet die klassische
+    /// Sync-Vorzeichen-Verwirrung). Die Nudge-Buttons spiegeln die Ziehrichtung der
+    /// Kurve: links = Telemetrie früher.
     @ViewBuilder
-    private var autoSyncControls: some View {
-        if project.canRunAutoSync {
-            VStack(alignment: .leading, spacing: 6) {
-                if project.isAutoSyncing {
-                    HStack(spacing: 10) {
-                        ProgressView(value: project.autoSyncProgress)
-                            .progressViewStyle(.linear)
-                        Text("\(Int((project.autoSyncProgress * 100).rounded())) %")
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                        Button("Abbrechen") { autoSyncTask?.cancel() }
-                            .buttonStyle(.link)
-                    }
-                } else {
-                    HStack(spacing: 12) {
-                        Button {
-                            autoSyncTask = Task { await project.autoDetectSync() }
-                        } label: {
-                            Label("Auto-Sync", systemImage: "wand.and.stars")
-                        }
-                        .help("Versatz automatisch aus der Bewegung von Video und Telemetrie bestimmen")
-
-                        if let level = project.detectedConfidenceLevel {
-                            autoSyncResultLabel(level: level)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                }
-
-                autoSyncResultDetail
+    private var fineAdjustRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Feinabgleich")
+                Spacer()
+                Text(offsetReadout)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                Button("Zurücksetzen", action: project.resetManualOffset)
+                    .buttonStyle(.link)
+                    .disabled(project.manualOffset == 0)
             }
+            .font(.callout)
+
+            nudgeButtons
         }
+    }
+
+    /// Menschlich lesbarer Offset: „Telemetrie 3,2 s früher (96 F)" statt „+3,2 s".
+    /// Positiver `manualOffset` ⇒ Telemetrie erscheint früher (Kurve nach links).
+    private var offsetReadout: String {
+        let m = project.manualOffset
+        if abs(m) < 0.05 { return "auf Auto-Sync" }
+        let frames = Int((abs(m) * project.videoFrameRate).rounded())
+        let secs = String(format: "%.1f", abs(m))
+        let dir = m > 0 ? "früher" : "später"
+        return "Telemetrie \(secs) s \(dir) (\(frames) F)"
+    }
+
+    /// Frame-/Sekunden-genaue Nudge-Buttons. Richtung = Ziehrichtung der Kurve:
+    /// linke Buttons schieben die Telemetrie **früher** (Kurve nach links).
+    private var nudgeButtons: some View {
+        let fps = project.videoFrameRate
+        return HStack(spacing: 6) {
+            Text("früher").font(.system(size: 9)).foregroundStyle(.secondary)
+            nudgeButton("backward.frame", "1 Frame früher (Kurve nach links)") {
+                project.nudgeTelemetry(earlierBy: 1 / fps)
+            }
+            nudgeButton("arrowtriangle.left.fill", "0,1 s früher") {
+                project.nudgeTelemetry(earlierBy: 0.1)
+            }
+            Divider().frame(height: 14)
+            nudgeButton("arrowtriangle.right.fill", "0,1 s später") {
+                project.nudgeTelemetry(earlierBy: -0.1)
+            }
+            nudgeButton("forward.frame", "1 Frame später (Kurve nach rechts)") {
+                project.nudgeTelemetry(earlierBy: -1 / fps)
+            }
+            Text("später").font(.system(size: 9)).foregroundStyle(.secondary)
+            Spacer()
+        }
+    }
+
+    private func nudgeButton(_ system: String, _ help: String,
+                             _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: system)
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: 22, height: 18)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help(help)
     }
 
     /// Kompaktes Konfidenz-Badge neben dem Button nach einer Erkennung.
@@ -333,7 +377,7 @@ struct EditorView: View {
             if level == .low {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(
-                        "Auto-Sync unsicher (niedrige Konfidenz) — Vorschlag \(TelemetryFormat.signedSeconds(detected)) nicht übernommen. Bitte am Slider prüfen.",
+                        "Auto-Sync unsicher (niedrige Konfidenz) — Vorschlag \(TelemetryFormat.signedSeconds(detected)) nicht übernommen. Bitte an der Kurve prüfen.",
                         systemImage: "exclamationmark.triangle.fill"
                     )
                     .font(.caption)
@@ -385,13 +429,6 @@ struct EditorView: View {
         controller.onTimeChange = { [project] time in project.previewTime = time }
         guard let video = project.video else { return }
         controller.load(url: video.url, duration: video.duration)
-    }
-
-    private var scrubBinding: Binding<Double> {
-        Binding(
-            get: { controller.currentTime },
-            set: { controller.seek(to: $0) }
-        )
     }
 
     private var videoAspect: CGFloat {
@@ -494,6 +531,43 @@ private struct LayoutEditHint: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            Spacer(minLength: 12)
+            Button("Verstanden", action: onDismiss)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+// MARK: - Sync-Onboarding-Coach (Phase 9.8)
+
+/// Einmaliger Coach über der Sync-Zeitachse — erklärt die Direkt-Manipulation in
+/// einem Satz, statt den Nutzer mit Marker-Legenden und Absolutzahlen zu erschlagen.
+/// Per „Verstanden" dauerhaft ausgeblendet (`hasSeenSyncHint`).
+private struct SyncCoachCard: View {
+    var onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "wand.and.stars")
+                .font(.title3)
+                .foregroundStyle(.tint)
+            // Bewusst **mehrere kurze** Zeilen statt eines langen Absatzes: ein langer
+            // einzeiliger Text erzwingt sonst über den NavigationSplitView-Detail-Host
+            // eine riesige Mindest-Breite und zerstört das Höhen-Layout (Video greift
+            // die ganze Höhe). Kurze Zeilen haben eine kleine Ideal-Breite → unkritisch.
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Telemetrie zum Video ausrichten")
+                    .font(.headline)
+                Text("Spule zu einem Stopp oder Antritt.")
+                    .foregroundStyle(.secondary)
+                Text("Zieh die Kurve unter die weiße Linie — sie rastet ein.")
+                    .foregroundStyle(.secondary)
+                Text("Feinabgleich: die Sekunden-Buttons.")
+                    .foregroundStyle(.secondary)
+            }
+            .font(.callout)
             Spacer(minLength: 12)
             Button("Verstanden", action: onDismiss)
         }

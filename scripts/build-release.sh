@@ -35,6 +35,8 @@ if [[ -z "$IDENTITY_LINE" ]]; then
 fi
 # Team-ID = der Klammerausdruck am Ende des Zertifikatsnamens.
 TEAM_ID="$(echo "$IDENTITY_LINE" | sed -n 's/.*(\([A-Z0-9]\{10\}\)).*/\1/p')"
+# SHA-1 der Identität (2. Spalte) — eindeutig fürs direkte codesign des Helfers.
+SIGN_HASH="$(echo "$IDENTITY_LINE" | awk '{print $2}')"
 echo "→ Signiere mit: ${IDENTITY_LINE#*\"}"
 echo "→ Team-ID: $TEAM_ID"
 
@@ -84,7 +86,29 @@ if [[ ! -d "$APP" ]]; then
   exit 1
 fi
 
-# --- 4. Signatur prüfen
+# --- 3b. Telemetrie-Helfer (Phase 9.4) bauen, signieren und einbetten.
+#         Das Hinzufügen einer Datei entwertet die Export-Signatur der .app,
+#         deshalb wird sie danach neu versiegelt (mit Entitlements + Hardened
+#         Runtime). Nested code (Helfer) zuerst signieren, dann die äußere App.
+echo "→ Baue Telemetrie-Helfer (universal) …"
+"$ROOT/scripts/build-telemetry-helper.sh"
+HELPER_SRC="$ROOT/tools/telemetry-extractor/dist/telemetry-extractor"
+if [[ ! -x "$HELPER_SRC" ]]; then
+  echo "❌ Helfer-Binary nicht gefunden: $HELPER_SRC" >&2
+  exit 1
+fi
+HELPERS_DIR="$APP/Contents/Helpers"
+mkdir -p "$HELPERS_DIR"
+cp "$HELPER_SRC" "$HELPERS_DIR/telemetry-extractor"
+echo "→ Signiere Helfer (hardened runtime) …"
+codesign --force --options runtime --timestamp \
+  --sign "$SIGN_HASH" "$HELPERS_DIR/telemetry-extractor"
+echo "→ Versiegle .app neu (Entitlements bleiben erhalten) …"
+codesign --force --options runtime --timestamp \
+  --entitlements "$ROOT/App/VideoOverlay.entitlements" \
+  --sign "$SIGN_HASH" "$APP"
+
+# --- 4. Signatur prüfen (inkl. eingebettetem Helfer)
 echo "→ codesign-Verifikation …"
 codesign --verify --deep --strict --verbose=2 "$APP"
 

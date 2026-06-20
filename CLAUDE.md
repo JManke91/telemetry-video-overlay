@@ -59,3 +59,10 @@ XcodeGen aus `project.yml` generiert** wird. Das `VideoOverlay.xcodeproj` ist
   Schritt-für-Schritt + Zweit-Mac-Abnahme in **`docs/RELEASE.md`**. Bundle-ID
   `de.julianmanke.videooverlay`, Projekt-UTType `de.julianmanke.videooverlay.project`.
   Kein App-Sandbox (Direktvertrieb) → `ProjectFile` nutzt normale Bookmarks.
+- **Telemetrie-Helfer (Phase 9.4):** das Rust-CLI `tools/telemetry-extractor/`
+  (eingebettete Kamera-Telemetrie via `telemetry-parser`, IPC) ist **kein** Teil des
+  Xcode-/SwiftPM-Builds. Braucht **Rust** (`rustup`). Lokal/Dev bauen:
+  `./scripts/build-telemetry-helper.sh` → `tools/telemetry-extractor/dist/` (Dev-Pfad
+  findet der `EmbeddedTelemetryExtractor`-Locator automatisch). `build-release.sh`
+  baut/signiert/bettet ihn in `Contents/Helpers` ein. `target/`+`dist/` git-ignored,
+  `Cargo.lock` committet.

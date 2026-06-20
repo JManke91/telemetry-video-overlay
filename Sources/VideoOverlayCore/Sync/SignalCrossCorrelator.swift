@@ -150,6 +150,239 @@ public enum SignalCrossCorrelator {
         return Result(offset: offset, confidence: confidence, peak: bestCorr, psr: psr)
     }
 
+    // MARK: - Mehrfenster-Konsens + Gates (Phase 9.6c)
+
+    /// Parameter des Mehrfenster-Konsens (AUTOSYNC §8.4, Phase 9.6c).
+    public struct Windowing: Sendable {
+        /// Fensterlängen (Sekunden), über die je ein Einzel-Lag geschätzt wird.
+        /// Nur Längen mit `minWindow < w < maxWindowFraction · Probe-Dauer` werden
+        /// benutzt; ist keine gültig, fällt der Konsens auf **ein** Fenster über die
+        /// volle Probe zurück (= Einzelfenster-Verhalten).
+        public var windowLengths: [TimeInterval]
+        /// Schrittweite (Sekunden), mit der jedes Fenster über die Probe geschoben wird.
+        public var step: TimeInterval
+        /// Minimale Fensterlänge (Sekunden), darunter trägt ein Fenster keine Form.
+        public var minWindow: TimeInterval
+        /// Obergrenze als Bruchteil der Probe-Dauer (ein Fenster darf die Probe nicht
+        /// ausfüllen, sonst gäbe es nur eine Stichprobe).
+        public var maxWindowFraction: Double
+        /// **Joint-Gate** — minimaler (konsens-)Peak (Match-Güte). Default 0,4.
+        public var acceptPeak: Double
+        /// **Joint-Gate** — maximale Lag-**Streuung** über die Fenster, gemessen als
+        /// **gewichtete MAD** (Median der absoluten Abweichungen vom gewichteten
+        /// Median, Sekunden). Default 0,2 s. **Das ist der eigentliche Konsens-
+        /// Diskriminator:** ein echter Lock liefert über alle Fenster denselben Lag
+        /// (MAD ~0,02 s), Rauschen/Falsch-Locks streuen weit (MAD ≫ 1 s). Die MAD
+        /// (statt der Standardabweichung) respektiert die Median-Logik — *eine*
+        /// Fehlleitung wird überstimmt **und** verfälscht das Maß nicht.
+        ///
+        /// Bewusst **ohne PSR-Gate** (anders als die ursprüngliche §8.4-Skizze
+        /// `PSR≥3`): Messung an echten + synthetischen Signalen zeigt, dass der
+        /// Schmalband-Bandpass aus 9.6b die PSR **invertiert** — weißes Rauschen
+        /// erreicht über das breite Lag-Fenster eine *höhere* PSR (~3,2) als ein
+        /// perfekter Lock (~2,3). Ein `PSR≥3`-Gate würde also gute Locks abweisen und
+        /// Rauschen durchlassen. Die PSR bleibt im `Consensus` für die 9.6d-Konfidenz
+        /// erhalten, taugt aber nicht als hartes Gate (siehe Entscheidungslog 9.6c).
+        public var maxLagSpread: TimeInterval
+        /// **Varianz-Gate** — ein Fenster wird verworfen, wenn seine Werte-Streuung
+        /// unter `minVarianceFraction · Streuung der vollen Probe` liegt
+        /// (Konstantfahrt-Segment, z-Norm degeneriert → kein Sync-Inhalt).
+        public var minVarianceFraction: Double
+
+        public init(
+            windowLengths: [TimeInterval] = [20, 30, 45, 60],
+            step: TimeInterval = 10,
+            minWindow: TimeInterval = 5,
+            maxWindowFraction: Double = 0.9,
+            acceptPeak: Double = 0.4,
+            maxLagSpread: TimeInterval = 0.2,
+            minVarianceFraction: Double = 0.1
+        ) {
+            self.windowLengths = windowLengths
+            self.step = step
+            self.minWindow = minWindow
+            self.maxWindowFraction = maxWindowFraction
+            self.acceptPeak = acceptPeak
+            self.maxLagSpread = maxLagSpread
+            self.minVarianceFraction = minVarianceFraction
+        }
+    }
+
+    /// Ergebnis des Mehrfenster-Konsens.
+    public struct Consensus: Equatable, Sendable {
+        /// Konsens-Offset (gleiche relative Konvention wie `Result.offset`):
+        /// score-gewichteter Median der Einzelfenster-Lags.
+        public var offset: TimeInterval
+        /// Konfidenz 0…1. Bei nicht bestandenem Joint-Gate auf „niedrig" gedeckelt,
+        /// damit ein instabiler/zu schwacher Lock ehrlich abgewiesen wird.
+        public var confidence: Double
+        /// Score-gewichteter Median-Peak über die Fenster.
+        public var peak: Double
+        /// Score-gewichteter Median-PSR über die Fenster (für 9.6d; **nicht** Teil
+        /// des Joint-Gates — siehe `Windowing.maxLagSpread`).
+        public var psr: Double
+        /// Lag-Streuung als **gewichtete MAD** (Sekunden) über die Fenster —
+        /// der Konsens-Diskriminator (echter Lock ~0,02 s, Rauschen ≫ 1 s).
+        public var lagSpread: TimeInterval
+        /// Hat das Joint-Gate (`peak ≥ acceptPeak ∧ lagSpread ≤ maxLagSpread`) bestanden?
+        public var accepted: Bool
+        /// Anzahl der beitragenden Fenster (nach Varianz-Gate).
+        public var windowCount: Int
+
+        public init(
+            offset: TimeInterval,
+            confidence: Double,
+            peak: Double,
+            psr: Double,
+            lagSpread: TimeInterval,
+            accepted: Bool,
+            windowCount: Int
+        ) {
+            self.offset = offset
+            self.confidence = confidence
+            self.peak = peak
+            self.psr = psr
+            self.lagSpread = lagSpread
+            self.accepted = accepted
+            self.windowCount = windowCount
+        }
+    }
+
+    /// Robuste Offset-Schätzung über **mehrere überlappende Fenster** der Probe
+    /// (Phase 9.6c): je Fenster ein Einzel-Lag + Score, dann score-gewichteter
+    /// **Median** (eine Fehlleitung wird überstimmt) + **Joint-Gate**
+    /// (`peak ≥ acceptPeak ∧ Lag-Streuung (MAD) ≤ maxLagSpread`) +
+    /// **Varianz-Gate** (Konstantfahrt-Fenster verwerfen).
+    ///
+    /// Der zurückgegebene `offset` lebt im selben relativen Bezugssystem wie
+    /// `estimateOffset` (`relRef = relProbe + offset`) — der `AutoSyncCoordinator`
+    /// rechnet ihn unverändert auf den absoluten Offset zurück.
+    ///
+    /// - Returns: `nil`, wenn kein einziges Fenster ein verwertbares Ergebnis liefert.
+    public static func estimateConsensus(
+        reference: MotionSignal,
+        probe: MotionSignal,
+        options: Options = .init(),
+        windowing: Windowing = .init()
+    ) -> Consensus? {
+        guard fsValid(options), probe.points.count >= 2 else { return nil }
+
+        let probeDur = probe.duration
+        // Volle Streuung der Probe als Bezug fürs Varianz-Gate.
+        let fullStd = standardDeviation(probe.points.map(\.value))
+
+        // 1) Fensterlängen filtern; keine gültig → ein Fenster über die volle Probe.
+        var lengths = windowing.windowLengths
+            .filter { $0 > windowing.minWindow && $0 < windowing.maxWindowFraction * probeDur }
+            .sorted()
+        if lengths.isEmpty { lengths = [probeDur] }
+
+        // 2) Fenster-Gitter (Länge × Position) abklappern.
+        var perWindow: [(offset: TimeInterval, peak: Double, psr: Double, weight: Double)] = []
+        for w in lengths {
+            var ws = 0.0
+            while ws <= probeDur - w + 1e-6 {
+                defer { ws += windowing.step }
+                let windowProbe = slice(probe, from: ws, length: w)
+                guard windowProbe.points.count >= 2 else { continue }
+
+                // Varianz-Gate: Konstantfahrt-Fenster (kaum Streuung) verwerfen.
+                if fullStd > 1e-9 {
+                    let wStd = standardDeviation(windowProbe.points.map(\.value))
+                    if wStd < windowing.minVarianceFraction * fullStd { continue }
+                }
+
+                var wOptions = options
+                wOptions.lagCenter = options.lagCenter + ws    // Suchmitte mit dem Fenster mitschieben
+                guard let r = estimateOffset(reference: reference, probe: windowProbe, options: wOptions) else { continue }
+
+                // off_w (Fensterachse, um ws re-nullt) → globaler relativer Offset.
+                perWindow.append((offset: r.offset - ws, peak: r.peak, psr: r.psr, weight: r.confidence))
+
+                // Ein einzelnes Voll-Probe-Fenster (Fallback) braucht keine Schritte.
+                if lengths == [probeDur] { break }
+            }
+        }
+
+        guard !perWindow.isEmpty else { return nil }
+
+        // 3) Score-gewichteter Median (eine Fehlleitung wird überstimmt). Sind alle
+        //    Scores 0, fällt jede Gewichtung auf Gleichgewicht zurück.
+        let weights = perWindow.map { max($0.weight, 0) }
+        let medianOffset = weightedMedian(perWindow.map(\.offset), weights: weights)
+        let medianPeak = weightedMedian(perWindow.map(\.peak), weights: weights)
+        let medianPSR = weightedMedian(perWindow.map(\.psr), weights: weights)
+        // Robuste Lag-Streuung (gewichtete MAD): unempfindlich gegen einzelne
+        // Fehl-Locks, die der Median ohnehin überstimmt.
+        let lagSpread = weightedMAD(perWindow.map(\.offset), weights: weights, center: medianOffset)
+
+        // 4) Joint-Gate (Peak + Lag-Streuung; **kein** PSR-Gate, s. Windowing-Doc).
+        let accepted = medianPeak >= windowing.acceptPeak
+            && lagSpread <= windowing.maxLagSpread
+        let base = combinedConfidence(peak: medianPeak, psr: medianPSR)
+        // Nicht bestanden → unter die „mittel"-Schwelle (0,45) deckeln: ehrlich niedrig.
+        let confidence = accepted ? base : min(base, 0.3)
+
+        return Consensus(
+            offset: medianOffset,
+            confidence: confidence,
+            peak: medianPeak,
+            psr: medianPSR,
+            lagSpread: lagSpread,
+            accepted: accepted,
+            windowCount: perWindow.count
+        )
+    }
+
+    private static func fsValid(_ options: Options) -> Bool { options.sampleRate > 0 }
+
+    /// Schneidet ein zeitliches Fenster `[from, from+length]` (relative Probe-Zeit)
+    /// aus und **re-nullt** seine Zeitachse (erster Punkt → `t = 0`).
+    static func slice(_ signal: MotionSignal, from: TimeInterval, length: TimeInterval) -> MotionSignal {
+        let hi = from + length
+        let pts = signal.points
+            .filter { $0.t >= from - 1e-9 && $0.t <= hi + 1e-9 }
+            .map { MotionSignal.Point(t: $0.t - from, value: $0.value) }
+        return MotionSignal(points: pts)
+    }
+
+    /// Standardabweichung (Populations-σ) einer Wertereihe.
+    static func standardDeviation(_ x: [Double]) -> Double {
+        guard x.count >= 2 else { return 0 }
+        let mean = x.reduce(0, +) / Double(x.count)
+        let variance = x.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(x.count)
+        return variance.squareRoot()
+    }
+
+    /// Gewichteter Median: kleinster Wert, bei dem das kumulierte Gewicht die Hälfte
+    /// des Gesamtgewichts erreicht. Bei Gesamtgewicht 0 → ungewichteter Median.
+    static func weightedMedian(_ values: [Double], weights: [Double]) -> Double {
+        guard !values.isEmpty else { return 0 }
+        let total = weights.reduce(0, +)
+        let pairs: [(v: Double, w: Double)]
+        if total > 0 {
+            pairs = zip(values, weights).map { ($0, $1) }.sorted { $0.0 < $1.0 }
+        } else {
+            // Gleichgewicht → ungewichteter Median.
+            pairs = values.sorted().map { ($0, 1.0) }
+        }
+        let half = (total > 0 ? total : Double(values.count)) / 2
+        var cum = 0.0
+        for p in pairs {
+            cum += p.w
+            if cum >= half { return p.v }
+        }
+        return pairs.last!.v
+    }
+
+    /// Gewichtete **MAD** (Median der absoluten Abweichungen) um `center` —
+    /// robustes Streuungsmaß: gewichteter Median von `|value − center|`.
+    static func weightedMAD(_ values: [Double], weights: [Double], center: Double) -> Double {
+        guard values.count >= 2 else { return 0 }
+        let dev = values.map { abs($0 - center) }
+        return weightedMedian(dev, weights: weights)
+    }
+
     // MARK: - Schritte
 
     /// Lineare Resampling auf ein gleichmäßiges Gitter `t = n·dt`, beginnend bei 0.

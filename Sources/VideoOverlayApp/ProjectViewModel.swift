@@ -72,6 +72,32 @@ final class ProjectViewModel {
     var detectedConfidence: Double?
     /// Welcher Probe-Kanal das Ergebnis lieferte (Magnitude/Yaw).
     var detectedChannel: VideoMotionChannel?
+
+    /// **Phase 9.4 (Tier 1):** Die Kamera, deren eingebettete Telemetrie das
+    /// Video lieferte — `nil`, wenn keine vorhanden war. Reine Info (z. B.
+    /// „GoPro HERO11 Black" in der UI), zeigt zugleich an, dass `track` aus dem
+    /// Video selbst stammt.
+    var embeddedCamera: EmbeddedTelemetry.Camera?
+    /// **Phase 9.4 (Tier 2, „moderne IMU-Cross-Correlation"):** das aus dem Video
+    /// extrahierte Kamera-**IMU**-Signal (Betrag der Drehrate, gleiche Uhr wie das
+    /// Video), sofern vorhanden. Gehört zum **Video**, nicht zum Track — bleibt
+    /// daher auch bestehen, wenn der Track aus einer externen GPX/FIT stammt (der
+    /// klassische GoPro-+-Garmin-Fall). `autoDetectSync()` bevorzugt es als
+    /// Korrelations-Probe vor dem teuren Optical-Flow.
+    var embeddedIMU: MotionSignal?
+    /// **Phase 9.4 Tier 1 / 9.6f:** Absolute GPS-UTC des ersten eingebetteten
+    /// GPS-Frames der Kamera — gleiche, driftfreie Uhr wie die Videoframes. Wird
+    /// als verlässlichster `videoStart`-Anker für den Auto-Offset bevorzugt
+    /// (schlägt das Container-`creationDate`, das an der driftenden Kamera-RTC
+    /// hängt). `nil`, solange keine eingebettete GPS-UTC erkannt wurde.
+    var embeddedVideoStartUTC: Date?
+    /// **Phase 9.5b (Tier 3, iPhone-Einzelpunkt-Anker):** Schätzung aus der
+    /// **einzelnen** Video-Startkoordinate (`video.startCoordinate`, ISO 6709) gegen
+    /// die GPX-Polyline — ein **uhren-unabhängiger** Offset-Kandidat (Position statt
+    /// Zeit). Geht als **Stimme** in die Fusion (`autoDetectSync()`, Phase 9.7a) ein;
+    /// bei Stillstand am Clip-Start ehrlich ≈0 Konfidenz (→ ausgefiltert). `nil`,
+    /// solange Startkoordinate oder Track fehlt (z. B. Action-Cam ohne Location).
+    var anchorEstimate: SinglePointAnchor.Estimate?
     /// Vorschau-Zeitpunkt relativ zum Videostart (s). In Phase 3 vom Player getrieben;
     /// bis dahin Stand-in für die Live-Anzeige des aktuellen Samples.
     var previewTime: TimeInterval = 0
@@ -89,13 +115,30 @@ final class ProjectViewModel {
     var isReadyForEditor: Bool { hasVideo && hasTelemetry }
 
     /// Ist ein automatischer Zeitstempel-Abgleich möglich?
-    var canAutoSync: Bool { video?.creationDate != nil && track != nil }
+    /// Tier 1 (eingebettete GPS-UTC) oder Tier 0 (Container-`creationDate`) reichen.
+    var canAutoSync: Bool { (embeddedVideoStartUTC != nil || video?.creationDate != nil) && track != nil }
 
-    /// Aus Zeitstempeln berechneter Offset (0, falls Daten fehlen).
+    /// Aus Zeitstempeln berechneter Offset (0, falls kein Anker vorhanden).
+    ///
+    /// **Tier 1 (Priorität):** eingebettete Kamera-GPS-UTC — gleiche Uhr wie die
+    /// Frames, kein RTC-Drift. **Tier 0 (Fallback):** Container-`creationDate`.
+    ///
+    /// Wenn der eingebettete GPS-Track als Overlay-Track übernommen wurde
+    /// (`embeddedVideoStartUTC == track.startDate`), ist der Offset korrekt 0 —
+    /// das alte `creationDate`-Verfahren lieferte dort fälschlicherweise einen
+    /// Nicht-null-Wert.
     var autoOffset: TimeInterval {
-        guard let creationDate = video?.creationDate, let track else { return 0 }
-        return VideoSync.autoOffset(videoStart: creationDate, trackStart: track.startDate)
+        guard let track else { return 0 }
+        return VideoSync.autoOffset(
+            embeddedGPSUTC: embeddedVideoStartUTC,
+            creationDate: video?.creationDate,
+            trackStart: track.startDate
+        ) ?? 0
     }
+
+    /// Tier 1 aktiv: Der Zeitstempel-Sync ankert auf der eingebetteten Kamera-
+    /// GPS-UTC (gleiche Uhr wie das Video) statt auf dem Container-`creationDate`.
+    var syncBaseIsEmbeddedUTC: Bool { embeddedVideoStartUTC != nil }
 
     /// Aktueller Sync-Zustand (Auto + manuell).
     var sync: VideoSync {
@@ -145,17 +188,58 @@ final class ProjectViewModel {
     // MARK: - Aktionen
 
     /// Lädt ein Video und liest seine Metadaten (async, blockiert die UI nicht).
-    func loadVideo(url: URL) async {
+    ///
+    /// - Parameter attemptEmbedded: Beim **Nutzer-Import** (Default) wird zusätzlich
+    ///   versucht, eingebettete Kamera-Telemetrie zu lesen (Phase 9.4). Beim
+    ///   **Projekt-Öffnen** ist das `false` — dort stellt `apply(_:)` den
+    ///   gespeicherten Track selbst wieder her und darf nicht überschrieben werden.
+    func loadVideo(url: URL, attemptEmbedded: Bool = true) async {
         isLoading = true
         importError = nil
         defer { isLoading = false }
         do {
             video = try await VideoImporter.load(url: url)
             previewTime = 0
+            embeddedIMU = nil // gehört zum vorigen Video — vor der Extraktion verwerfen.
+            embeddedVideoStartUTC = nil
             clearDetectedSync()
+            // Phase 9.4: Eingebettete Kamera-Telemetrie best-effort lesen — auch wenn
+            // schon ein externer Track geladen ist, denn das **IMU** (gleiche Uhr wie
+            // das Video) ist die beste Auto-Sync-Probe gegen *jede* Referenz (GoPro +
+            // externe Garmin-GPX). Der GPS-Track wird nur übernommen, wenn noch keiner
+            // existiert (siehe `loadEmbeddedTelemetry`). Kameras ohne Telemetrie
+            // (z. B. iPhone) bleiben still → Fallback auf Optical-Flow.
+            if attemptEmbedded { await loadEmbeddedTelemetry(from: url) }
+            updateAnchorEstimate() // Phase 9.5b: neue Startkoordinate ggf. gegen Track.
         } catch {
             importError = error.localizedDescription
         }
+    }
+
+    /// **Phase 9.4 (Tier 1):** Versucht, **eingebettete** Kamera-Telemetrie aus
+    /// dem Video zu lesen (`EmbeddedTelemetryExtractor` → gebündeltes Rust-CLI).
+    /// Bei Erfolg wird der GPS-Track übernommen (mit absoluter UTC = Tier-1-Anker)
+    /// und die Kamera gemerkt. **Best-effort:** Fehlt der Helfer oder enthält das
+    /// Video keine Telemetrie, passiert nichts (kein Fehler in der UI) — der
+    /// Nutzer importiert dann wie gewohnt GPX/FIT.
+    func loadEmbeddedTelemetry(from videoURL: URL) async {
+        let extractor = EmbeddedTelemetryExtractor()
+        guard let result = try? await extractor.extract(from: videoURL) else { return }
+        embeddedCamera = result.camera
+        // Tier 1-Anker: GPS-UTC des ersten eingebetteten GPS-Frames. Gehört zum
+        // Video, nicht zum Track — auch gültig, wenn der Track extern (GPX/FIT) ist.
+        // Unabhängig davon, ob der GPS-Track als Overlay-Track übernommen wird.
+        embeddedVideoStartUTC = result.hasUTC ? result.track.startDate : nil
+        // IMU als Auto-Sync-Probe merken (gehört zum Video, unabhängig vom Track).
+        if result.hasIMU { embeddedIMU = result.imu }
+        // Als Overlay-Track nur übernehmen, wenn ein zeitlich verorteter GPS-Track
+        // vorliegt (UTC-Anker) **und** noch kein externer Track geladen ist.
+        guard result.hasGPS, track == nil else { return }
+        track = TelemetryDerivation.derive(result.track)
+        telemetryURL = nil
+        previewTime = 0
+        clearDetectedSync()
+        updateAnchorEstimate()
     }
 
     /// Lädt & parst eine Telemetrie-Datei (GPX/FIT) abseits des Main-Actors.
@@ -168,8 +252,10 @@ final class ProjectViewModel {
                 try TelemetryImporter.track(from: url)
             }.value
             telemetryURL = url
+            embeddedCamera = nil // Track kommt nun aus der Datei, nicht der Kamera.
             previewTime = 0
             clearDetectedSync()
+            updateAnchorEstimate() // Phase 9.5b: neuer Track ggf. gegen Startkoordinate.
         } catch {
             track = nil
             telemetryURL = nil
@@ -179,6 +265,37 @@ final class ProjectViewModel {
 
     /// Setzt den manuellen Feinabgleich zurück (Auto-Sync bleibt).
     func resetManualOffset() { manualOffset = 0 }
+
+    // MARK: - Geführter Manuell-Abgleich (Phase 9.7b)
+
+    /// `.pause`-Intervalle des Tracks in **Telemetrie-Zeit** — die Snap-Ziele und
+    /// schattierten Bänder der Speed-Kurve unter dem Scrubber (9.7b). Leer ohne Track.
+    var pauseRanges: [ClosedRange<TimeInterval>] {
+        track?.gaps.filter { $0.kind == .pause }.map(\.range) ?? []
+    }
+
+    /// Setzt den **Gesamt**-Offset auf `total`, indem der manuelle Anteil passend
+    /// gewählt wird (`manualOffset = total − autoOffset`), geklemmt auf den
+    /// Reglerbereich ±120 s. Treibt den geführten Manuell-Abgleich (9.7b): das
+    /// Ziehen der Speed-Kurve und das Einrasten auf eine GPS-Pause.
+    func setTotalOffset(_ total: TimeInterval) {
+        manualOffset = min(max(total - autoOffset, -120), 120)
+    }
+
+    /// Nominelle Bildrate des Videos (fps) für den frame-genauen Feinabgleich und
+    /// die Frame-Anzeige. Fällt auf 30 zurück, wenn die Spur keine liefert.
+    var videoFrameRate: Double {
+        guard let fps = video?.nominalFrameRate, fps > 0 else { return 30 }
+        return fps
+    }
+
+    /// Verschiebt die **Telemetrie** entlang der Video-Zeitachse um `seconds`
+    /// (positiv = Telemetrie erscheint **früher**, also Kurve nach links — gleiche
+    /// Richtung wie das Ziehen der Kurve). Treibt die Nudge-Buttons des
+    /// Feinabgleichs; klemmt wie `setTotalOffset` auf den Reglerbereich ±120 s.
+    func nudgeTelemetry(earlierBy seconds: TimeInterval) {
+        manualOffset = min(max(manualOffset + seconds, -120), 120)
+    }
 
     /// Qualitatives Konfidenz-Label des erkannten Offsets (nil ohne Analyse).
     var detectedConfidenceLevel: VideoSync.ConfidenceLevel? {
@@ -212,21 +329,37 @@ final class ProjectViewModel {
         autoSyncProgress = 0
     }
 
-    /// **Phase 9.2 (Tier 2):** Analysiert die Videobewegung (`VideoMotionAnalyzer`)
-    /// und korreliert sie uhren-unabhängig gegen die Telemetrie
-    /// (`AutoSyncCoordinator`). Bei Erfolg wird der **Slider** auf das Ergebnis
-    /// gesnappt (`manualOffset = offset − autoOffset`), sodass der erkannte Versatz
-    /// über die bestehende Persistenz erhalten bleibt. Konfidenz/Kanal werden für
-    /// die UI gemerkt.
+    /// **Phase 9.5b:** Berechnet den iPhone-Einzelpunkt-Anker neu, sobald
+    /// Video-Startkoordinate **und** Track vorliegen. Der Zeitstempel-`autoOffset`
+    /// dient als Prior (Schleifen-Disambiguierung bzw. bester Tipp im Plateau).
+    /// `nil`, wenn eine der beiden Eingaben fehlt.
+    func updateAnchorEstimate() {
+        guard let coordinate = video?.startCoordinate, let track else {
+            anchorEstimate = nil
+            return
+        }
+        anchorEstimate = SinglePointAnchor.estimate(
+            anchor: coordinate, track: track, prior: autoOffset
+        )
+    }
+
+    /// **Phase 9.2–9.7a (Stimmen-Fusion):** Sammelt alle **unabhängigen**
+    /// Offset-Schätzer als Stimmen und fusioniert sie (`SyncVoteFusion`):
+    /// - **Tier 0/1** Zeitstempel-Anker (`autoOffset`; Container-`creationDate`
+    ///   conf 0,5 bzw. eingebettete GPS-UTC conf 0,8 — gleiche Uhr wie die Frames),
+    /// - **9.5b** iPhone-Einzelpunkt-Anker (`anchorEstimate`, räumlich/uhren-unabhängig),
+    /// - **9.6e** Stop→Los-Event-Aligner (Flow-Magnitude ↔ GPS-Departure),
+    /// - **Tier 2** Bewegungssignal-Kreuzkorrelation (`AutoSyncCoordinator`).
+    ///
+    /// **Fusionsregel (konservativ):** Nur wenn **≥ 2 unabhängige** Stimmen auf
+    /// **± 2 s** übereinstimmen, wird der fusionierte Offset **automatisch** auf den
+    /// Slider gesnappt (`manualOffset = offset − autoOffset`, Label „hoch"). Sonst
+    /// **kein blinder Lock** — der beste Einzelvorschlag wird nur **angezeigt**
+    /// (`detectedOffset`/`detectedConfidence`), der Slider bleibt unangetastet, der
+    /// Nutzer eskaliert bewusst (`applyDetectedSync()` bzw. Manuell-Abgleich 9.7b).
+    /// Genau der „kurz/eventarm"-Fall (AUTOSYNC §7): Tier 0 allein lockt nie.
     ///
     /// Off-main, mit Fortschritt und abbrechbar (das aufrufende `Task`).
-    ///
-    /// **Phase 9.3 (Konfidenz-Gate):** Der Slider wird **nur bei ausreichender
-    /// Konfidenz** (≥ mittel) automatisch gesnappt. Bei niedriger Konfidenz wird
-    /// das Ergebnis nur angezeigt (`detectedOffset`/`detectedConfidence`), der
-    /// Slider bleibt unangetastet — der Nutzer entscheidet bewusst über
-    /// `applyDetectedSync()`. So wird ein unsicherer Lock nicht blind übernommen
-    /// (genau der „kurz/eventarm"-Fall, AUTOSYNC §7).
     func autoDetectSync() async {
         guard let video, let track, !isAutoSyncing else { return }
         isAutoSyncing = true
@@ -234,29 +367,88 @@ final class ProjectViewModel {
         importError = nil
         defer { isAutoSyncing = false }
 
-        let analyzer = VideoMotionAnalyzer()
         do {
-            let probe = try await analyzer.analyze(url: video.url) { [weak self] fraction in
-                Task { @MainActor in self?.autoSyncProgress = fraction }
+            let probes: [VideoMotionChannel: MotionSignal]
+            if let imu = embeddedIMU, !imu.isEmpty {
+                // Beste Probe: eingebettete Kamera-IMU (gleiche Uhr, hohe Rate). Kein
+                // teurer Optical-Flow nötig — die Frame-Analyse wird übersprungen.
+                probes = [.cameraIMU: imu]
+                autoSyncProgress = 1
+            } else {
+                // Fallback: Bewegungssignal aus den Frames gewinnen (jede Kamera).
+                let analyzer = VideoMotionAnalyzer()
+                let probe = try await analyzer.analyze(url: video.url) { [weak self] fraction in
+                    Task { @MainActor in self?.autoSyncProgress = fraction }
+                }
+                probes = [
+                    .motionMagnitude: probe.magnitude,
+                    .horizontalPan: probe.horizontalPan
+                ]
             }
-            let probes: [VideoMotionChannel: MotionSignal] = [
-                .motionMagnitude: probe.magnitude,
-                .horizontalPan: probe.horizontalPan
-            ]
-            // Zeitstempel-Offset (Tier 0) als Suchmitte — der Clip kann tief im
-            // Track liegen (langer Ride, kurzer Clip).
-            guard let estimate = AutoSyncCoordinator.estimate(
-                track: track, probes: probes, initialOffset: autoOffset
-            ) else {
-                importError = "Auto-Sync: kein verlässlicher Versatz in den Bewegungsdaten gefunden."
+            // Phase 9.6f: Suchfenster nach Vertrauenswürdigkeit der Kamera-Uhr
+            // dimensionieren — enges Fenster bei GPS-UTC/NTP (weniger Nebenmaxima-
+            // Fehl-Locks), weit bei frei laufender Action-Cam-RTC. Bei NTP zusätzlich
+            // ±1 h gegen Zeitzonen-/DST-Patzer.
+            let trust = SyncSearchWindow.classify(
+                hasEmbeddedUTC: embeddedVideoStartUTC != nil,
+                hasEmbeddedCamera: embeddedCamera != nil,
+                make: video.cameraMake,
+                model: video.cameraModel
+            )
+            let window = SyncSearchWindow.window(for: trust)
+
+            // --- Stimmen sammeln (Phase 9.7a) ---
+            var votes: [SyncVoteFusion.Vote] = []
+
+            // Tier 0/1: Zeitstempel-Anker. Konservativ als **zählende** Stimme, aber
+            // mit moderater Konfidenz — driftet (RTC) bzw. driftfrei (GPS-UTC). Lockt
+            // nie allein (braucht eine zweite, unabhängige Stimme).
+            if canAutoSync {
+                let utc = syncBaseIsEmbeddedUTC
+                votes.append(.init(
+                    offset: autoOffset,
+                    confidence: utc ? 0.8 : 0.5,
+                    source: utc ? .gpsUTC : .timestamp
+                ))
+            }
+            // 9.5b: iPhone-Einzelpunkt-Anker (bei Stillstand ehrlich ≈0 → ausgefiltert).
+            if let anchor = anchorEstimate {
+                votes.append(.init(offset: anchor.offset, confidence: anchor.confidence,
+                                   source: .singlePointAnchor))
+            }
+            // 9.6e: Stop→Los-Event-Aligner (nur im Optical-Flow-Pfad mit Magnitude-Probe).
+            if let magnitude = probes[.motionMagnitude],
+               let stopGo = StopGoEventAligner.estimate(videoMotion: magnitude, track: track,
+                                                         prior: autoOffset) {
+                votes.append(.init(offset: stopGo.offset, confidence: stopGo.confidence,
+                                   source: .stopGoEvent))
+            }
+            // Tier 2: Bewegungssignal-Kreuzkorrelation (Suchmitte = Zeitstempel-Prior).
+            let tier2 = AutoSyncCoordinator.estimate(
+                track: track,
+                probes: probes,
+                initialOffset: autoOffset,
+                extraCenterOffsets: window.extraCenterOffsets,
+                options: .init(maxLag: window.maxLag)
+            )
+            if let tier2 {
+                votes.append(.init(offset: tier2.offset, confidence: tier2.confidence,
+                                   source: .crossCorrelation))
+            }
+
+            // --- Fusion: lock nur bei ≥2 unabhängigen Stimmen auf ±2 s ---
+            let fusion = SyncVoteFusion.fuse(votes: votes)
+            detectedOffset = fusion.offset
+            detectedConfidence = fusion.confidence
+            detectedChannel = tier2?.channel // Kanal-Info für die UI (sofern Tier 2 lief).
+
+            guard fusion.offset != nil else {
+                importError = "Auto-Sync: kein verlässlicher Versatz in den Daten gefunden."
                 return
             }
-            detectedOffset = estimate.offset
-            detectedConfidence = estimate.confidence
-            detectedChannel = estimate.channel
-            // Nur bei ausreichender Konfidenz blind übernehmen; bei niedriger
-            // Konfidenz das Ergebnis nur anzeigen (ehrliche Warnung in der UI).
-            if VideoSync.confidenceLevel(estimate.confidence) != .low {
+            // Nur ein echter Mehrstimmen-Lock wird blind übernommen; sonst bleibt der
+            // Slider stehen und der Nutzer eskaliert bewusst (geführter Manuell-Abgleich).
+            if fusion.decision == .locked {
                 applyDetectedSync()
             }
         } catch is CancellationError {
@@ -448,6 +640,10 @@ final class ProjectViewModel {
         video = nil
         track = nil
         telemetryURL = nil
+        embeddedCamera = nil
+        embeddedIMU = nil
+        embeddedVideoStartUTC = nil
+        anchorEstimate = nil
         documentURL = nil
         manualOffset = 0
         previewTime = 0
@@ -472,7 +668,7 @@ final class ProjectViewModel {
 
         if let ref = document.video {
             if let url = ProjectFile.resolve(ref) {
-                await loadVideo(url: url)
+                await loadVideo(url: url, attemptEmbedded: false)
             } else {
                 video = nil
                 missing.append(URL(fileURLWithPath: ref.path).lastPathComponent)

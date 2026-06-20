@@ -10,24 +10,329 @@ Daten-Overlay → Export.
 
 ## Aktueller Stand / Nächster Schritt
 
-- **Stand (2026-06-19, Phase 9.6b abgeschlossen):** `SignalCrossCorrelator.Options`-
-  Defaults auf die **GPS-Dynamik** umgestellt (AUTOSYNC §8.4): Bandpass
-  `0,1→0,02 Hz` Hochpass / `2,0→0,4 Hz` Tiefpass (Resample bleibt 10 Hz, im
-  4–10-Hz-Band). Begründung: 1-Hz-GPS hat Nyquist 0,5 Hz; der alte 0,1-Hz-Hochpass
-  entfernte gerade die langsame Anfahr-Rampe (schärfster Sync-Event im
-  `evening-ride`), 2,0 Hz lag weit über Nyquist (nur Rauschen). `swift build`+
-  `swift test` grün (**88 Tests**, unverändert). **Befund:** Der Schmalband-Filter
-  senkt die effektiven Freiheitsgrade von *Weißrauschen* → Einzelfenster-Konfidenz
-  für Rauschen steigt (~0,7); die strikte absolute Falsch-Lock-Abweisung ist
-  laut Plan Aufgabe von **9.6c/9.6d** (Gates/Stabilitäts-Konfidenz). Der
-  Rausch-Test wurde daher auf die durable **relative** Schranke umgestellt.
-- **Nächster Schritt: Phase 9.6c** (AUTOSYNC §8.4) — Robustheit im Core:
-  **Mehrfenster-Konsens** (score-gewichteter Median über `[20,30,45,60] s`-Fenster)
-  + **Joint-Gate** (`peak≥0,4 ∧ PSR≥3 ∧ Lag-Streuung≤0,2 s`) + **Varianz-Gate**
-  (Konstantfahrt-Fenster verwerfen). Das stellt die Rausch-/Falsch-Lock-Abweisung
-  wieder her, die 9.6b bewusst dem Einzelfenster entzogen hat. Danach 9.6d→9.6g.
-  *(Hinweis: der Nutzer hatte zuvor Phase 10.1/10.2 als Alternative empfohlen —
-  beides offen; dieser Lauf hat Phase 9 fortgesetzt wie angefragt.)*
+- **Stand (2026-06-19, Phase 9.7a abgeschlossen — Stimmen-Fusion (Core)):** Die
+  reine, testbare **Aggregations-/Toleranz-Regel** steht (`SyncVoteFusion`,
+  `Sources/.../Sync/SyncVoteFusion.swift`). **Stimmen rein, Beschluss raus:**
+  `Vote{offset, confidence, source}` → `Result{decision, offset, confidence, level,
+  agreeing}`. Schwach-Stimmen (< 0,45, keine echte Information) werden ignoriert;
+  das stärkste Übereinstimmungs-Cluster (Offset-Fenster ≤ ±2 s) gewinnt nach meisten
+  **unabhängigen** Quellen. **≥2 verschiedenquellige** Stimmen einig ⇒ `.locked`
+  (gewichtetes Mittel, Noisy-OR-Konfidenz ≥0,75, Label „hoch"/grün); sonst `.manual`
+  (geführte Eskalation, 9.7b) mit bestem Einzelvorschlag zur Slider-Vorpositionierung.
+  **+12 Tests** (`SyncVoteFusionTests`), `swift build`+`swift test` grün (**175 Tests**;
+  einziger Fehlschlag bleibt der vorbestehende 9.6c-`testConsensusFallsBackToSingle
+  WindowForShortClip`, von 9.7a unberührt/additiv).
+- **Stand (2026-06-19, Fusion in den Apply-Pfad verdrahtet — App-Teil von 9.7b):**
+  `ProjectViewModel.autoDetectSync()` sammelt jetzt **alle** Schätzer als Stimmen und
+  fusioniert sie (`SyncVoteFusion.fuse`) statt nur den Tier-2-Einzelschätzer zu nutzen:
+  Tier 0/1-Zeitstempel-Anker (Container-`creationDate` conf **0,5** / eingebettete
+  GPS-UTC conf **0,8**, **konservativ** — lockt nie allein) · 9.5b-Anker · 9.6e-Event ·
+  Tier-2-Korrelation. **Nur** `.locked` (≥2 unabhängige Stimmen auf ±2 s) snappt den
+  Slider automatisch; sonst nur Anzeige + bewusste Eskalation. `swift build` (App+Core)
+  grün. **Real gemessen an `evening-ride`** (Sonde): nur Tier 0 zulässig (Anker conf
+  0,00 Stillstand · Stop→Los kein Event · Korrelation conf 0,30 < 0,45) → `.manual`,
+  **kein** Falsch-Lock — der ~7,5-s-Drift bleibt für diesen eventarmen Clip nur über
+  den **noch offenen** geführten Manuell-Abgleich (9.7b-UX) lösbar.
+- **Stand (2026-06-19, Phase 9.7b abgeschlossen — geführter Manuell-Abgleich):** Der
+  UX-Fallback für eventarme Clips steht. **Core** (`ManualSyncSnap`, rein/testbar):
+  wählt die dem Abspielkopf nächste `.pause` und liefert den Offset, der deren Mitte
+  exakt darunter legt (Snap-Fenster `maxDistance`, sonst freier Drag). **App**
+  (`SyncSpeedCurveView`): GPS-Speed-Kurve in Video-Zeit unter dem Scrubber
+  (verschiebt sich mit dem Offset), orange `.pause`-Bänder als Snap-Ziele,
+  isolierte Abspielkopf-Linie; horizontaler Drag → `setTotalOffset`, Loslassen rastet
+  via `ManualSyncSnap` auf die nächste Pause im ±2,5-s-Fenster ein (Live-Grün).
+  **UX-Iteration (nach Nutzer-Feedback):** y-Achse skaliert aufs **sichtbare**
+  Fenster (km/h-Kopfzeile) statt aufs Ride-Maximum (sonst flachgedrückt);
+  `.pause`-Bänder beschriftet (⏸ „Stopp", gestrichelt) und **anklickbar** (legt die
+  Pause exakt unter den Abspielkopf); Abspielkopf als senkrechter Strich. **Offen
+  (zurückgestellt):** Punkt+km/h-Wert am Abspielkopf und das Zusammenlegen von Kurve
+  + Feinabgleich-Slider — eine erste Umsetzung las `currentSample.speed` und rief
+  `Int(speed*3.6)` auf, was bei nicht-endlichem interpoliertem Speed (doppelte/0-Δt-
+  Zeitstempel im realen GPX) crashen kann; bei erneuter Umsetzung **Endlichkeits-
+  Guard** nötig. **+8 Tests** (`ManualSyncSnapTests`), `swift build`+`swift test` grün (**183 Tests**;
+  einziger Fehlschlag bleibt der vorbestehende 9.6c-`testConsensusFallsBackTo
+  SingleWindowForShortClip`). Damit ist der ~7,5-s-Drift am `evening-ride` über das
+  Ziehen der Kurve auf den Stopp lösbar — die in 9.7a offen gebliebene Lücke.
+- **Nächster Schritt (empfohlen):** Phase **9.7** abgeschlossen (9.7a + 9.7b). Optional:
+  den vorbestehenden 9.6c-Testfehlschlag klären, dann Phase 10.x / restliche 9er-Backlog.
+
+- **Stand (2026-06-19, Phase 9.6e abgeschlossen — Stop→Los-Event-Aligner):** Der
+  **eigenständige** diskrete Event-Schätzer (Offset **und** Konfidenz) steht als
+  Core-Modul + Tests; eine dritte unabhängige Stimme für die Fusion (9.7) neben
+  Tier-0-Zeitstempel und 9.5b-Anker.
+  - **Core** (`Sources/.../Sync/StopGoEventAligner.swift`, rein/testbar): matcht den
+    **visuellen Bewegungsbeginn** (Flow-Magnitude überschreitet eine `rest→peak`-
+    Schwelle nach einem Ruhe-Plateau, mit Rampen-Bestätigung gegen Rausch-Peaks)
+    auf das **GPS-Departure** (Speed-Nulldurchgang **oder** Auto-Pause-Lücken-Ende
+    aus `TelemetryGaps`). `offset = t_GPS_departure − gpsSpeedLag − t_video_motion`.
+    **Ehrliche Konfidenz** = Plateau-Schärfe · Rampen-Schärfe · Departure-Präzision
+    (`span`: Speed-Nulldurchgang scharf, Auto-Pause-Lücke hysterese-unscharf) ·
+    Eindeutigkeit (Prior löst Mehrfach-Stopps auf, wie 9.5b). Greift **nur** bei
+    vorhandenem Event (sonst `nil` = keine Stimme); `maxDeviation` um den Prior als
+    Plausibilitäts-Fenster. **Kein** Auto-Apply — Fusion-Stimme (9.7).
+  - **App:** `AutoSyncProbe` druckt den Aligner headless (Offset/Konfidenz/Δ/Span,
+    nur im Optical-Flow-Pfad, wo die Magnitude-Probe existiert).
+  - **Tests:** +9 (`StopGoEventAlignerTests`), alle grün. `swift build` (App+Core) grün.
+    **Hinweis:** Die volle Suite zeigt weiterhin **denselben** vorbestehenden
+    9.6c-Fehlschlag (`testConsensusFallsBackToSingleWindowForShortClip`), von 9.6e
+    **unberührt** (additiv).
+  - **Empirisch offen (bewusst):** `gpsSpeedLag` ist default `0` (konservativ, `span`
+    trägt die Unschärfe); der in §8.6 gemessene ~+5,5-s-Bias am `evening-ride`-Stopp
+    (Garmin-Auto-Pause-Hysterese) bleibt der Fusion/realen Fixture (9.6g) überlassen.
+- **Nächster Schritt (empfohlen):** **9.7a** (Stimmen-Fusion: Tier 0 · 9.5b-Anker ·
+  **9.6e-Event** · Korrelations-Konsens → ≥2 Stimmen auf ±2 s ⇒ Auto-Lock) — dort
+  werden 9.5b und 9.6e erst wirksam; davor ggf. den 9.6c-Testfehlschlag klären.
+
+- **Stand (2026-06-19, Phase 9.5b abgeschlossen — iPhone-Einzelpunkt-Anker):** Der
+  räumliche, **uhren-unabhängige** Offset-Kandidat aus der einzelnen iPhone-
+  Startkoordinate steht (Core + App, getestet).
+  - **Core** (rein/testbar): `ISO6709.swift` (vorzeichenbehaftete Dezimalgrad-Form
+    → Koordinate + optionale Höhe; CRS-Suffix wird nicht als Höhe fehlgelesen) und
+    `SinglePointAnchor.swift` (Punkt-auf-Polyline-Projektion in lokaler ENU-Ebene,
+    Toleranz-Läufe, Schleifen-Auflösung über den Tier-0-Prior, `offset =
+    clamp(prior, Lauf)`, **ehrliche Konfidenz** aus Distanz · Plateau-Schärfe ·
+    Eindeutigkeit → Stillstand ⇒ ≈0, scharfe Durchfahrt ⇒ hoch).
+  - **App:** `VideoImporter` liest die Container-Location → `LoadedVideo.
+    startCoordinate`; `ProjectViewModel.anchorEstimate` (über `updateAnchorEstimate()`,
+    Prior = `autoOffset`) als **Stimme** für die spätere Fusion (9.7) — **kein**
+    Auto-Apply. `AutoSyncProbe` druckt den Anker (headless an `evening-ride`).
+  - **Tests:** +11 (`ISO6709Tests`, `SinglePointAnchorTests`), alle grün. `swift build`
+    (App+Core) grün. **Hinweis:** Die volle Suite zeigt **einen** vorbestehenden
+    Fehlschlag in `SignalCrossCorrelatorTests.testConsensusFallsBackToSingleWindow
+    ForShortClip` (uncommitteter 9.6c-WIP, von 9.5b **unberührt** — additive Änderung).
+- **Nächster Schritt (empfohlen):** **9.7a** (Stimmen-Fusion: Tier 0 · 9.5b-Anker ·
+  Korrelations-Konsens → ≥2 Stimmen auf ±2 s ⇒ Auto-Lock) — dort wird der 9.5b-Anker
+  erst wirksam; davor ggf. den vorbestehenden 9.6c-Testfehlschlag klären.
+
+- **Stand (2026-06-19, Recherche Auto-Sync-Robustheit + Plan-Schärfung):** Analyse
+  des `evening-ride`-Falls (iPhone + Garmin-GPX) + Industrie-Recherche (Telemetry
+  Overlay/Extractor, RaceRender, DashWare, addpipe-Geo-Metadaten, arXiv-Event-Sync).
+  **Befund:** Tier 0 ist hier bereits ~korrekt (45-min-Vorlauf des Garmin); die
+  Rest-~7,5 s sind reiner NTP-vs-GPS-**Uhrendrift** und aus Zeitstempeln nicht
+  korrigierbar. iPhone-Stock-Kamera schreibt **keinen** GPS-Track/IMU, nur **einen**
+  Startpunkt → der Branchen-Goldstandard (GPS-zu-GPS) greift fürs iPhone nicht;
+  9.4 hilft nur Action-Cams. **Plan entsprechend geschärft:** **9.5** in 9.5a
+  (Pfad, Action-Cam) + **9.5b** (iPhone-Einzelpunkt-Anker) gesplittet; **9.6e** zum
+  **eigenständigen** Stop→Los-Event-Aligner (Offset+Konfidenz) präzisiert; neue
+  **9.7 Multi-Vote-Konfidenz/Sensorfusion** + assistierter Manuell-Abgleich
+  ergänzt — *dort* liegt der eigentliche Robustheits-Gewinn (≥2 unabhängige Stimmen
+  auf ±2 s → Auto-Lock, sonst geführte Eskalation statt nacktem Slider).
+- **Nächster Schritt (empfohlen):** **9.5b** (Einzelpunkt-Anker, billigster/größter
+  Hebel, direkt an `evening-ride` messbar) → **9.6e** (Stop→Los-Aligner) →
+  **9.7a** (Stimmen-Fusion). 9.4 alleine ändert den iPhone-Fall **nicht**.
+- **Stand (2026-06-19, Phase 9.4 Tier-1-Re-Anker abgeschlossen — GPS-UTC als
+  `videoStart`):** Der Auto-Offset verwendet nun die **eingebettete Kamera-GPS-UTC**
+  als `videoStart`-Anker statt (nur) dem Container-`creationDate`.
+  - **Core (`VideoSync.swift`):** neue `public static func autoOffset(embeddedGPSUTC:
+    creationDate:trackStart:) → TimeInterval?` — bevorzugt GPS-UTC (driftfreie
+    Satellitenuhr, gleiche Uhr wie die Frames), fällt auf `creationDate` (Kamera-RTC)
+    zurück, gibt `nil` zurück wenn beide fehlen. Die bisherige 2-Parameter-Variante
+    bleibt vollständig erhalten (rückwärtskompatibel).
+  - **App (`ProjectViewModel`):** `embeddedHasUTC: Bool` ersetzt durch
+    `embeddedVideoStartUTC: Date?` (der konkrete UTC-Zeitpunkt, `nil` wenn nicht
+    vorhanden). `loadEmbeddedTelemetry` setzt ihn unabhängig davon, ob der GPS-Track
+    als Overlay-Track übernommen wird — er gehört zum Video. `loadVideo` und
+    `newProject()` setzen ihn auf `nil` zurück. `autoOffset` delegiert an den neuen
+    Core-Helfer; `canAutoSync` akzeptiert entweder Anker. `syncBaseIsEmbeddedUTC: Bool`
+    als UI-Flag ergänzt. `autoDetectSync()` übergibt `embeddedVideoStartUTC != nil`
+    an `SyncSearchWindow.classify`.
+  - **Wichtige Nebenwirkung (Bug-Fix):** Wenn der eingebettete GPS-Track als
+    Overlay-Track übernommen wird (kein externer GPX/FIT), gilt
+    `embeddedVideoStartUTC == track.startDate` → neuer Offset = 0 (korrekt, beide
+    auf derselben Uhr). Das alte `creationDate`-Verfahren lieferte dort einen
+    fehlerhaften Nicht-null-Offset (RTC-Drift zwischen Kamera-RTC und GPS-UTC-Anker).
+  - **Tests** (`Tests/VideoOverlayCoreTests/VideoSyncTier1Tests.swift`, +5): bevorzugt
+    GPS-UTC; fällt zurück auf `creationDate`; `nil` wenn beide fehlen; GPS-UTC ==
+    trackStart → Offset 0; Legacy-Overload konsistent.
+  `swift build` + `swift test` grün (**143 Tests**, +5).
+  - **UI dazu (`EditorView`):** Stufe-1-Zeile zeigt bei Tier 1 **„GPS-Zeit (Kamera)"**
+    statt „Zeitstempel". Der Slider-Marker wurde repariert: Der frühere zentrierte
+    Pfeil „↑ Zeitstempel" saß durch die Text-Zentrierung **links neben** dem Strich
+    (Nutzer-Befund: führte zu Scheinkorrelation mit dem korrekten ~7-s-Offset). Jetzt
+    zeichnet ein `GeometryReader` die Marker an exakter Slider-x-Geometrie + eine
+    **Farb-Legende** ohne x-positionierten Text: **Basis** (Zeitstempel/GPS, Mitte) und
+    — neu — ein **zweiter Marker für den erkannten Bewegungs-Offset** (orange), sodass
+    Stufe-1- und Stufe-2-Ergebnis nebeneinander sichtbar sind.
+- **Nächster Schritt:** **E2E mit echtem GoPro/Sony-Clip** (Tier-1-Re-Anker +
+  IMU-Probe + enges Suchfenster gegen externe GPX gegentesten) sowie **9.5**
+  GPS-Pfad-Matching (Tier 3) oder weitere 9.6-Nachschärfung.
+
+- **Stand (2026-06-19, Phase 9.6f abgeschlossen — kamera-uhr-abhängiges
+  Suchfenster):** Die Kreuzkorrelation sucht nicht mehr pauschal ±120 s, sondern in
+  einem Fenster, das zur **Vertrauenswürdigkeit der Kamera-Uhr** passt — weniger
+  Nebenmaxima-Fehl-Locks bei genauer Uhr, breit genug bei driftender RTC.
+  - **Core (rein/testbar):** neue Policy `SyncSearchWindow` (`ClockTrust`
+    {satellite/networkTime/freeRunning/unknown} → `Window {maxLag, extraCenterOffsets}`).
+    Fenster: **satellite ±8 s**, **networkTime ±30 s + Suchmitten ±1 h**,
+    **freeRunning ±300 s**, **unknown ±120 s** (rückwärtskompatibel). **Bewusste
+    Abweichung von der §8.3-Skizze:** NTP bekommt **±30 s statt ±2 s**, weil §8.6 an
+    der echten Fixture eine ~7,5-s-NTP-Abweichung gegen GPS-UTC maß — ±2 s hätte den
+    wahren Offset verfehlt. `classify(hasEmbeddedUTC:hasEmbeddedCamera:make:model:)`
+    priorisiert GPS-UTC > iPhone/Apple-Metadaten > erkannte Action-Cam > unbekannt.
+  - **`AutoSyncCoordinator.estimate`** nimmt jetzt `extraCenterOffsets` und durchsucht
+    **mehrere Suchmitten** (Prior ± 1 h) je Kanal; das beste Ergebnis über alle Mitten
+    und Kanäle gewinnt (Joint-Gate vor Konfidenz). Leerer Default = altes Verhalten.
+  - **App:** `VideoImporter` liest Container-`make`/`model` (für die iPhone-Erkennung),
+    `ProjectViewModel.embeddedHasUTC` merkt das eingebettete GPS-UTC; `autoDetectSync()`
+    klassifiziert die Uhr und übergibt `maxLag`/`extraCenterOffsets`.
+  `swift build` + `swift test` grün (**138 Tests**, +7: 6× `SyncSearchWindowTests`,
+  1× `testFindsOffsetOneHourOffViaExtraCenter`).
+- **Nächster Schritt:** **E2E mit echtem GoPro/Sony-Clip** (IMU-Probe + enges Fenster
+  gegen externe GPX gegentesten) sowie — falls gewünscht — **9.5** GPS-Pfad-Matching
+  (Tier 3) bzw. **Tier-1-Re-Anker** externer GPX/FIT auf eingebettete GPS-UTC.
+
+- **Stand (2026-06-19, Auto-Sync-UX entkoppelt + IMU-Probe verdrahtet):** Zwei
+  Verbesserungen am Auto-Sync nach Nutzer-Feedback („verwirrend: es synct schon,
+  bevor man den Button drückt").
+  1. **UX — Stufen-Panel statt Namenskollision.** Im Editor (`EditorView.syncControls`)
+     trägt das Sync-Panel jetzt sichtbare Stufen: **① Zeitstempel (automatisch)** mit
+     dem `autoOffset` als Wert (die immer aktive Tier-0-Basis) und **② [Aus Bewegung
+     verfeinern]** als Button (vorher „Auto-Sync", kollidierte mit dem gleichnamigen
+     Slider-Marker). Der Slider-Marker heißt nun **„↑ Zeitstempel"**, der Abschnitt
+     **„Feinabgleich"**. Nummerierte `tierBadge`-Abzeichen zeigen die Hierarchie.
+     Reine UI-Schicht, keine Logikänderung.
+  2. **IMU als Korrelations-Probe (die „moderne IMU-Cross-Correlation").** Das schon
+     dekodierte eingebettete Kamera-**IMU** (`EmbeddedTelemetry.imu`) wurde bisher
+     **verworfen** — `autoDetectSync()` machte *immer* den teuren Optical-Flow. Jetzt:
+     `ProjectViewModel.embeddedIMU` wird beim Video-Import gemerkt (gehört zum Video,
+     bleibt auch bei externem GPX/FIT erhalten → der GoPro-+-Garmin-Fall), und
+     `autoDetectSync()` **bevorzugt** es als Probe (`AutoSyncCoordinator` mit neuem
+     Kanal `VideoMotionChannel.cameraIMU → .turnRate`); Optical-Flow nur noch als
+     Fallback für Kameras ohne IMU (iPhone). `loadVideo` extrahiert eingebettete
+     Telemetrie jetzt **immer** (nicht mehr nur bei `track == nil`), um die IMU-Probe
+     auch dann zu sichern, wenn schon eine externe Datei geladen ist.
+  `swift build` (App+Core) + `swift test` grün (**131 Tests**, +1:
+  `testRecoversOffsetFromCameraIMUAgainstTurnRate`; `testChannelMapping` erweitert).
+- **Nächster Schritt:** (a) **E2E mit echtem GoPro/Sony-Clip** — IMU-Probe gegen
+  externe GPX gegentesten (erwartet: hoher-Konfidenz-Lock, wo Optical-Flow zickte);
+  (b) noch offen aus §8.4: **9.6f** kamera-uhr-abhängiges Suchfenster (iPhone/NTP
+  ±2 s statt fix ±120 s → weniger Nebenmaxima-Fehl-Locks), **9.5** GPS-Pfad-Matching
+  (Tier 3), **Tier-1-Re-Anker** externer GPX/FIT auf eingebettete GPS-UTC.
+
+- **Stand (2026-06-19, Phase 9.4 Code abgeschlossen — eingebettete Kamera-Telemetrie,
+  Tier 1):** Der „Gold-Standard"-Pfad steht (Code, getestet bis auf ein echtes
+  Fixture). **Engine = gebündeltes, mit Developer ID signiertes Rust-CLI**
+  `telemetry-extractor` über `AdrianEddy/telemetry-parser` (breiteste Kameraabdeckung
+  GoPro/Sony/Insta360/DJI/…), per **IPC** (Video-Pfad → JSON auf stdout) angesprochen.
+  Drei Schichten: **Rust-CLI** (`tools/telemetry-extractor/`, universal arm64+x86_64,
+  `scripts/build-telemetry-helper.sh`; Release signiert + bettet in `Contents/Helpers`
+  ein), **Core** (`EmbeddedTelemetry.swift` — generischer Typ + `EmbeddedTelemetrySource`-
+  Naht + `EmbeddedTelemetryDecoder` JSON→`TelemetryTrack`/`MotionSignal`, **+6 Tests**),
+  **App** (`EmbeddedTelemetryExtractor.swift` per `Process`; `loadVideo` zieht beim
+  Nutzer-Import best-effort eingebettete Telemetrie als Overlay-Track ohne externe
+  GPX/FIT). `swift build` (App+Core) + `swift test` grün (**130 Tests**). CLI
+  verifiziert (parst Container; iPhone-`evening-ride.MOV` → korrekt „Unsupported",
+  exit 1).
+- **Nächster Schritt:** **E2E-Abnahme mit einem echten GoPro/Sony/Insta360-Clip**
+  (Nutzer liefert Fixture — nicht autonom). Danach optionale Tiefe: **IMU als
+  Tier-2-Probe** in `AutoSyncCoordinator` (statt Optical-Flow) und **Tier-1-Re-Anker**
+  externer GPX/FIT auf die eingebettete GPS-UTC; **9.5** (GPS-Pfad-Matching, Tier 3);
+  sonst weiter bei **9.6d** (Konfidenz neu) oder **10.5** (Stopp-Verifikation am Clip).
+
+- **Stand (2026-06-19, Phase 10 Bugfix — GPS-Drift-Stopp wurde als Dropout
+  fehlklassifiziert):** Nutzer-Report: gefilmter **Stillstand** zeigte ~7–10 km/h, kein
+  Slider-Offset fand 0. **Forensik an `evening-ride.gpx` bei Offset +2709 s** (= der
+  reale Clip): die 7-s-Auto-Pause-Lücke `2704…2711 s` am Stopp hat durch **GPS-Drift im
+  Stand** (6,5 m über 7 s) eine implizite Geschw. von **0,92 m/s** — knapp über der alten
+  `maxPauseSpeed=0,8`-Schwelle → als **`.dropout`** klassifiziert, also Wert **gehalten**
+  (~7 km/h) statt 0. Da die 3 nächsten echten Stopps ebenso knapp über 0,8 lagen, fand
+  **kein** Slider-Offset eine 0. **Befund (volle Gap-Verteilung der Fixture):** echte
+  Stopps `0,01…1,16 m/s`, echte Bewegungs-Dropouts `8,4…12,3 m/s` (84–86 m Versatz) —
+  **breite Leerzone dazwischen**. **Fix:** `maxPauseSpeed` von `0,8` → **`1,4 m/s` (≈5 km/h)**
+  (trennt beide Cluster mit Reserve; FIT-`knownPauses`-Pfad unberührt). `swift build`+
+  `swift test` grün (**124 Tests**, +1: `testFilmedStopAtOffset2709IsPause` — die Lücke
+  um 2707 s ist jetzt `.pause`, `sample(at:0, offset:2709).speed == 0`, echte Dropouts
+  bleiben Dropouts). Reiner Core-Edit (`TelemetryGaps.swift`) → Xcode baut ihn ohne
+  Projekt-Regenerierung.
+- **Nächster Schritt:** Nutzer-Verifikation am echten Clip (= **Phase 10.5**): Tacho 0 am
+  Stopp prüfen; bei Bedarf den Slider minimal nachziehen, falls die gefilmte
+  Stillstandsdauer länger ist als die GPX-Lücke (`2704…2711`).
+
+- **Stand (2026-06-19, Phase 10.4 Referenzsignal-Seite abgeschlossen):** Der
+  **Pause-Detektor speist jetzt den Auto-Sync**. `MotionSignal.speed(from:)`
+  (`Sources/VideoOverlayCore/Sync/MotionSignal.swift`) ist **pausen-bewusst**: an jeder
+  als `.pause` klassifizierten Lücke (`track.gaps`) setzt der Builder zwei synthetische
+  **0-m/s-Punkte** knapp innen ein (`inset = min(1 s, Lückendauer/4)`). Der
+  Korrelator-Resampler interpoliert dann V→0→V → eine scharfe **Stopp→Anfahr-Flanke**
+  im Referenzsignal, an der der Auto-Sync ankern kann (vorher lief die rohe
+  Geister-Geschwindigkeit quer durch die Lücke, ohne 0-Ereignis zum Ausrichten — genau
+  der `evening-ride`-Quasi-Stopp am Clip-Anfang). `.dropout`-Lücken bleiben unberührt
+  (Fahrer fuhr weiter). Fließt ohne Call-Site-Änderung durch `AutoSyncCoordinator`
+  (Kanal `motionMagnitude → .speed`). `swift build`+`swift test` grün (**123 Tests**, +2:
+  `testSpeedChannelInjectsPauseFloor`, `testSpeedChannelLeavesDropoutGapAlone`).
+- **Nächster Schritt:** Damit ist die **Telemetrie-/Referenzsignal-Seite** von 10.4
+  erledigt. Offen in Phase 10 bleibt nur noch **10.5 = Verifikation am echten Clip**
+  (nicht autonom — braucht den Nutzer: Tacho 0 am Stopp, keine Distanz-/Höhensprünge).
+  Der **video-/probe-seitige** Anker (visueller Stopp-Nulldurchgang als Korrelations-
+  Seed) ist Teil von **Auto-Sync 9.6e** und wird dort umgesetzt; davor steht **9.6d**
+  (Konfidenz neu). Phase 10 ist damit bis auf die Nutzer-Verifikation abgeschlossen.
+
+- **Stand (2026-06-19, Phase 10.3 abgeschlossen):** **FIT-Timer-Events** treiben jetzt
+  die Pausen-Erkennung. `FITTelemetryParser` dekodiert zusätzlich `EventMessage` und
+  leitet aus `event=timer`/`stop(All)→start` explizite **Pausen-Intervalle** ab
+  (`knownPauses(from:startDate:)`: Stop→Start-Paar = Pause; abschließender Stop ohne
+  Start zählt nicht). Neues Feld `TelemetryTrack.knownPauses: [ClosedRange<TimeInterval>]?`
+  (optional, **GPX = `nil`**) wird durch `init` an `TelemetryGaps.gaps(in:knownPauses:)`
+  durchgereicht; ist es `≠ nil`, **bevorzugt** der Detektor es: eine Lücke ist `.pause`,
+  wenn sie ein Pausen-Intervall **überlappt** (`ClosedRange.overlaps`), sonst `.dropout`
+  — die implizite-Geschw.-Heuristik greift nur noch bei `knownPauses == nil`.
+  Semantik-Unterschied: **`nil`** (keine Timer-Events → Heuristik) vs. **leer**
+  (Timer-Events vorhanden, aber keine Pause → jede Record-Lücke ist ein echter Dropout).
+  `impliedSpeed` wird zur Diagnose weiter berechnet. `swift build`+`swift test` grün
+  (**121 Tests**, +10), Regression gegen `garmin-23129206958_ACTIVITY.fit` (126
+  Timer-Events → 62 Pausen, alle 52 Record-Lücken = Pause, Mittelpunkt → 0 m/s).
+- **Nächster Schritt: Phase 10.4/10.5** — 10.4 ist nur ein **Querverweis** auf
+  Auto-Sync **9.6e** (den 0-km/h-Boden an Pausen ins Korrelationssignal einsetzen,
+  kein eigenständiger Schritt); 10.5 = **Verifikation am echten Clip** (Tacho 0 am
+  Stopp, keine Distanz-/Höhensprünge) — nicht autonom, braucht den Nutzer. Damit ist
+  der autonom umsetzbare Teil von **Phase 10 erschöpft**; offen bleibt sonst **Phase
+  9.6d ff.** (Auto-Sync-Konfidenz/Seeding).
+
+- **Stand (2026-06-19, Phase 10.2 abgeschlossen):** Die **lücken-bewusste
+  Interpolation** steht (Core-only, voll testbar). `TelemetryTrack` berechnet seine
+  Lücken bei `init` einmalig vor (`public let gaps`, neue Variante `TelemetryGaps.
+  gaps(in samples:)`); `sample(at:offset:)` greift pro Frame ohne Neuberechnung
+  darauf zu. Fällt die Abfragezeit ins **echte Innere** einer Lücke: bei **`.pause`**
+  ein synthetisiertes **Stand-Sample** (`standstillSample`: speed/cadence/power = 0;
+  Position/Distanz/Höhe/Grade auf `before` eingefroren; HR linear `before↔after`),
+  bei **`.dropout`** das zeitlich nähere reale Sample halten. An den Sample-Zeiten
+  selbst bleibt der reale Messwert (Gap-Pfad nur bei `0<f<1`). Der feste
+  `maxGap=30 s`-Parameter ist **entfernt** — der Detektor (Default-`Options`, ~5 s
+  median-robuste Schwelle) entscheidet jetzt. **Nicht-destruktiv** (`samples`
+  unangetastet). Beide App-Konsumenten (`ProjectViewModel`, `OverlayRasterizer`)
+  profitieren **ohne Call-Site-Änderung**. `swift build`+`swift test` grün (**111
+  Tests**: −2 obsolete `maxGap`-Tests, +4 neu inkl. **Fixture-Regression**
+  `evening-ride.gpx` — 36 Lücken/31 Pausen, jeder Pausen-Mittelpunkt → **0 m/s**,
+  Distanz eingefroren; genau der bisherige Geister-Speed-Bug).
+- **Nächster Schritt: Phase 10.3** (TELEMETRY_GAPS §4) — **FIT-Timer-Events**:
+  `FITTelemetryParser` um `event=timer`/`start/stop` erweitern →
+  `TelemetryTrack.recordingSegments`/`knownPauses` (optional, GPX = `nil`); der
+  Detektor **bevorzugt** explizite FIT-Pausen, fällt sonst auf die Heuristik zurück.
+  Tests gegen eine FIT-Fixture mit Pause. *(10.4 = Querverweis auf Auto-Sync 9.6e;
+  10.5 = Verifikation am echten Clip — Tacho 0 am Stopp, keine Sprünge.)*
+
+- **Stand (2026-06-19, Phase 9.6c abgeschlossen):** Mehrfenster-Konsens + Gates im
+  Core. `SignalCrossCorrelator.estimateConsensus(…)` schiebt `[20,30,45,60] s`-Fenster
+  über die Probe (Schritt 10 s, Fallback = ein Voll-Probe-Fenster), schätzt je Fenster
+  einen Lag+Score und kombiniert per **score-gewichtetem Median**. **Varianz-Gate**
+  verwirft Konstantfahrt-Fenster; **Joint-Gate** akzeptiert nur bei `peak ≥ 0,4 ∧
+  Lag-Streuung (gewichtete MAD) ≤ 0,2 s`, sonst Konfidenz auf „niedrig" gedeckelt.
+  `AutoSyncCoordinator.estimate` nutzt jetzt den Konsens und bevorzugt einen Kanal mit
+  bestandenem Gate (`Estimate.consensus`/`.accepted` statt `.correlation`). `swift build`+
+  `swift test` grün (**98 Tests**, +10). **Wichtige, gemessene Abweichung von der
+  §8.4-Skizze:** **kein `PSR≥3`-Gate** — der 9.6b-Schmalband-Bandpass invertiert die
+  PSR (Rauschen ~3,2 > perfekter Lock ~2,3), ein PSR-Gate wäre kontraproduktiv. Der
+  reale Diskriminator ist die **Lag-Streuung** (Lock MAD ~0,02 s vs. Rauschen ~50 s);
+  die MAD respektiert die Median-Logik (eine Fehlleitung wird überstimmt und verfälscht
+  das Maß nicht). Die App braucht keine Änderung: das bestehende Konfidenz-Gate (9.3)
+  schnappt einen abgewiesenen (niedrig gedeckelten) Lock ohnehin nicht.
+- **Nächster Schritt: Phase 9.6d** (AUTOSYNC §8.4) — Konfidenz neu:
+  `score = 0,4·clip(peak) + 0,4·clip(PSR/3) + 0,2·clip(1 − stab/0,3)` mit `stab` =
+  Lag-Streuung (die `Consensus.lagSpread`/`peak`/`psr` liegen dafür bereits vor),
+  Labels ≥0,75 hoch / ≥0,55 mittel. *(Vorsicht beim PSR-Term: siehe 9.6c-Befund —
+  PSR ist im GPS/Schmalband-Regime unzuverlässig; ggf. Gewicht auf Stabilität
+  verschieben.)* Danach 9.6e→9.6g. *(Hinweis: der Nutzer hatte zuvor Phase 10.1/10.2
+  als Alternative empfohlen — beides offen; dieser Lauf hat Phase 9 fortgesetzt.)*
 
 - **Stand (2026-06-19, Phase-10-Befund: Auto-Pause-Lücken):** Beobachtung des
   Nutzers — der Tacho zeigt an einer **Stillstand**-Stelle 11 km/h und fällt nie
@@ -985,26 +1290,216 @@ näherungsweise für beide; getrennte Positionssätze nur bei Bedarf (Backlog).
             + Joint/Varianz-Gate) bzw. **9.6d** (Stabilitäts-Konfidenz). Test daher
             auf die durable **relative** Schranke umgestellt (Rauschen < echter Lock)
             + Kommentar; `testCleanSignalHasHigherConfidenceThanNoise` deckt es mit ab.
-      - [ ] **9.6c** Mehrfenster-Konsens (score-gewichteter Median) + **Joint-Gate**
-            (`peak≥0,4 ∧ PSR≥3 ∧ Lag-Streuung≤0,2 s`) + **Varianz-Gate**
-            (Konstantfahrt-Fenster verwerfen).
+      - [x] **9.6c** ✅ (2026-06-19) Mehrfenster-Konsens + Gates (Core).
+            `SignalCrossCorrelator.estimateConsensus(reference:probe:options:windowing:)`
+            schiebt Fenster `[20,30,45,60] s` (Schritt 10 s, nur `5 s<w<0,9·Dauer`;
+            keine gültig → ein Voll-Probe-Fenster als Fallback) über die Probe, schätzt
+            je Fenster einen Lag+Score (reuse von `estimateOffset`, Suchmitte mit dem
+            Fenster mitgeschoben) und kombiniert per **score-gewichtetem Median**
+            (`weightedMedian`). **Varianz-Gate:** Fenster mit Werte-Streuung `< 0,1 ·
+            Streuung der vollen Probe` (Konstantfahrt, z-Norm degeneriert) werden
+            verworfen. **Joint-Gate:** akzeptiere nur bei `peak ≥ 0,4` **und**
+            **Lag-Streuung (gewichtete MAD) ≤ 0,2 s**; sonst Konfidenz auf <0,45 („niedrig")
+            gedeckelt. `AutoSyncCoordinator.estimate` nutzt jetzt den Konsens (neuer
+            `windowing:`-Parameter) und bevorzugt einen Kanal mit bestandenem Gate;
+            `Estimate.consensus`/`.accepted` neu (statt `.correlation`). `swift build`+
+            `swift test` grün (**98 Tests**, +10). **Abweichung von der §8.4-Skizze
+            (begründet, gemessen):** **kein `PSR≥3`-Gate** — an synthetischen + Rausch-
+            Signalen kehrt der 9.6b-Schmalband-Bandpass die PSR um (Rauschen ~3,2 >
+            perfekter Lock ~2,3), ein PSR-Gate würde gute Locks abweisen und Rauschen
+            durchlassen. Der echte Konsens-Diskriminator ist die **Lag-Streuung**
+            (sauberer Lock MAD ~0,02 s, Rauschen MAD ~50 s); die MAD (statt σ) respektiert
+            die Median-Logik (eine Fehlleitung wird überstimmt **und** verfälscht das Maß
+            nicht). PSR bleibt im `Consensus` für die 9.6d-Konfidenzformel erhalten.
       - [ ] **9.6d** Konfidenz neu: `0,4·peak + 0,4·PSR/3 + 0,2·Stabilität`
             (≥0,75 hoch / ≥0,55 mittel).
-      - [ ] **9.6e** Hard-Stop-Event-Seeding: GPS-Speed-Nulldurchgang ↔ visueller
-            Bewegungsstart als Korrelations-Startwert (eigenständiger Anker).
+      - [x] **9.6e** ✅ (2026-06-19) Stop→Losfahren-Event-Aligner (**eigenständig**, nicht nur
+            Korrelations-Seed): Diskretes-Event-Matching ist robuster als Vollwellen-
+            Korrelation (vgl. AUTOSYNC §8; Driving-Data-Event-Sync, arXiv 1510.06113)
+            — und `evening-ride` enthält das **best-synchronisierbare Event überhaupt**
+            (GPS-Pause `2704–2711 s` → Beschleunigungsrampe), das die Wellenform-
+            Korrelation durch Bandpass + z-Norm gerade zu Rauschen verwischt.
+            **Daher als eigener Schätzer bauen**, der einen **Offset *und* eine
+            Konfidenz** liefert (nicht bloß `lagCenter` für 9.6c):
+            (1) visuellen **Bewegungsstart** detektieren = Flow-Magnitude
+            überschreitet Schwelle nach einem Ruhe-Plateau; (2) auf das **GPS-
+            Departure** (Pausen-Ende aus dem Phase-10-Pause-Detektor / Speed-
+            Nulldurchgang) ausrichten; Offset = `t_GPS_departure − t_video_motion`.
+            Greift nur, wenn der Clip ein solches Event enthält (sonst keine Stimme).
+            Wird zusammen mit 9.5b in die Fusion (9.7) gegeben — *räumlich „wo" +
+            Event „wann"* pinnen den Offset gemeinsam auf ~1 s.
       - [ ] **9.6f** Tier-0-**Prior nach Kamera-Uhr** (iPhone/GoPro-GPS ±2 s,
             driftende RTC weit) + Suchfenster daraus, ±1 h gegen TZ/DST.
       - [ ] **9.6g** Fixture `evening-ride` auf ~30 s + GPX-Fenster trimmen,
             downscalen (~320×180), committen (<5 MB) → Regressionstest (High-
             Confidence-Lock erwartet).
-- [ ] **9.4 Eingebettete Kamera-Telemetrie (Tier 1, Gold-Standard):**
-      **Entscheidung:** `AdrianEddy/telemetry-parser` (Rust) als **gebündeltes,
-      notarisiertes CLI** (`gyro2bb`/`gopro-gps`, IPC) → breiteste Kameraabdeckung
-      (GoPro/Sony/Insta360/DJI-Action). GoPro-GPMF (`gpmd`): GPS-UTC → Tier 1 +
-      IMU ~200 Hz → bessere Tier-2-Probe; liefert nebenbei Overlay-Daten ohne externe
-      Datei. **iPhone bleibt außen vor** (keine eingebettete Bewegung) → dort trägt 9.6.
-- [ ] **9.5 GPS-Pfad-Matching (Tier 3):** `GPSPathMatcher` sobald Kamera-GPS
-      vorhanden (aus 9.4) — höchste Verlässlichkeit.
+- [x] **9.4 Eingebettete Kamera-Telemetrie (Tier 1, Gold-Standard):** ✅ Code
+      abgeschlossen (2026-06-19). **Engine = gebündeltes, signiertes Rust-CLI**
+      `telemetry-extractor` (`tools/telemetry-extractor/`) über
+      `AdrianEddy/telemetry-parser` (rev `fd9a73e`, breiteste Kameraabdeckung:
+      GoPro/Sony/Insta360/DJI/…). Es liest Video-Pfad → schreibt **JSON** (Kamera,
+      GPS mit UTC, normalisierte IMU) auf stdout; die App spricht es per **IPC** an.
+      - **Rust-CLI** (`src/main.rs`): `Input::from_stream` → GPS aus `GroupId::GPS`
+        (`tags_impl::GpsData`: UTC/lat/lon/alt/speed/track) + `util::normalized_imu`
+        (gyro °/s, accl m/s², format-übergreifend normiert). IMU auf ≤100k Samples
+        dezimiert (Pipe-Größe). Universal (arm64+x86_64), `strip`+`lto`.
+        `scripts/build-telemetry-helper.sh` baut das Binary;
+        `scripts/build-release.sh` signiert (Developer ID + hardened runtime) &
+        bettet es in `Contents/Helpers` ein, versiegelt die `.app` neu → Notarisierung
+        deckt den nested Helfer ab. `Cargo.lock` committet (reproduzierbar);
+        `target/`+`dist/` git-ignored.
+      - **Core** (`EmbeddedTelemetry.swift`, rein/testbar): generischer Ergebnis-Typ
+        + **`EmbeddedTelemetrySource`-Naht** (hält den Core von `Process`/`AVFoundation`
+        frei) + `EmbeddedTelemetryDecoder` (JSON → `TelemetryTrack` mit UTC-Anker
+        bzw. leer ohne UTC; km/h→m/s; IMU → `MotionSignal` Drehraten-Betrag, Fallback
+        accl). **+6 Tests** (UTC-Track, kein-UTC→leer, IMU-Magnitude/Fallback,
+        leer, malformed). **130 Tests** grün.
+      - **App** (`EmbeddedTelemetryExtractor.swift`): findet das Binary (Bundle
+        `Contents/Helpers` → Env-Override → Dev-`dist`-Pfad via `#filePath`), startet
+        es per `Process`, liest stdout/stderr, mappt „unsupported/empty" → `.noTelemetry`,
+        sonst Decode. `ProjectViewModel.loadVideo` versucht beim **Nutzer-Import**
+        (nicht beim Projekt-Öffnen, `attemptEmbedded:`) best-effort eingebettete
+        Telemetrie → übernimmt einen GPS-Track als Overlay **ohne externe GPX/FIT**
+        (`embeddedCamera` gemerkt). CLI verifiziert (parst Container, `evening-ride.MOV`
+        = iPhone → korrekt „Unsupported file format", exit 1).
+      - **Offen (nicht autonom / Folge-Schritte):** (a) **E2E mit echtem
+        GoPro/Sony/Insta360-Clip** (kein solches Fixture vorhanden); (b) tiefere
+        Sync-Verdrahtung — **IMU als Tier-2-Probe** in `AutoSyncCoordinator` statt
+        Optical-Flow, und **Tier-1-Re-Anker** einer externen GPX/FIT auf die
+        eingebettete GPS-UTC. **iPhone bleibt außen vor** (keine eingebettete
+        Bewegung) → dort trägt 9.6.
+- [ ] **9.5 GPS-Pfad-/Punkt-Matching (Tier 3):** Räumliche Anker — **uhren-
+      unabhängig** (Position statt Zeit), liefern eine **zweite Offset-Stimme** für
+      die Fusion (9.7). Zwei Varianten je nach verfügbarer Kamera-Position:
+      - [ ] **9.5a Pfad-Matching (Action-Cam, voller Kamera-GPS-Track):**
+            `GPSPathMatcher` sobald ein fortlaufender Kamera-GPS-Track vorhanden ist
+            (aus 9.4, GoPro/DJI/Insta360) — Polyline gegen die externe GPX
+            (Bogenlängen-/ICP-Matching) → höchste Verlässlichkeit. Greift **nicht**
+            beim iPhone (kein Track).
+      - [x] **9.5b Einzelpunkt-Anker (iPhone, größter Hebel für `evening-ride`):**
+            ✅ Code abgeschlossen (2026-06-19). Startpunkt auf die nächstgelegene(n)
+            Stelle(n) der GPX-Polyline projiziert → deren GPX-Zeit = wahre
+            Video-Startzeit ⇒ driftfreier Offset-Kandidat (uhren-unabhängig).
+            - **Core** (`ISO6709.swift` + `SinglePointAnchor.swift`, rein/testbar):
+              `ISO6709.parse` liest die dezimalgrad-Form mit Vorzeichen (Höhe optional,
+              CRS-Suffix wird **nicht** als Höhe fehlgelesen). `SinglePointAnchor.estimate`
+              projiziert den Anker in einer lokalen ENU-Ebene segmentweise auf die
+              Polyline (Parabel-Scheitel je Segment), bildet **Toleranz-Läufe** (= einzelne
+              Annäherungen; Toleranz = `max(accuracy, minTolerance=12 m)`), wählt den
+              dem **Prior** nächsten Lauf (Schleifen-Auflösung) und gibt `offset =
+              clamp(prior, Lauf)` zurück: Prior **im** Plateau ⇒ bestätigt; **außerhalb**
+              ⇒ auf den Plateaurand gezogen (Drift-Korrektur). **Ehrliche Konfidenz** =
+              Distanz · Plateau-Schärfe (`span`) · Eindeutigkeit → **Stillstand am Start
+              (breites Plateau) ⇒ Konfidenz ≈ 0** (kann nur bestätigen, nicht schärfen),
+              **scharfe Durchfahrt ⇒ hoch** (schneller = schärfer). Liefert `offset`,
+              `confidence`, `distance`, `span`, `passCount`.
+            - **App:** `VideoImporter` liest `com.apple.quicktime.location.ISO6709`
+              → `LoadedVideo.startCoordinate`; `ProjectViewModel.updateAnchorEstimate()`
+              berechnet `anchorEstimate` bei Video-/Track-Laden mit `autoOffset` als
+              Prior (reine **Stimme** für 9.7 — noch **kein** Auto-Apply). `AutoSyncProbe`
+              gibt den Anker headless aus (Messung an `evening-ride`).
+            - **Tests** (+11): `ISO6709Tests` (6), `SinglePointAnchorTests` (5: bewegte
+              Durchfahrt korrigiert Drift, Stillstand → niedrige Konfidenz, fern → nil,
+              Schleife per Prior aufgelöst, zu wenige Koordinaten → nil). `swift build`
+              (App+Core) grün; alle 11 neuen Core-Tests grün.
+            - **Offen (nicht Teil 9.5b):** Fusion der Stimme in den Auto-Sync (**9.7**);
+              E2E-Messung an `evening-ride` über die Probe.
+- [x] **9.7 Multi-Vote-Konfidenz / Sensorfusion (der eigentliche Robustheits-
+      Gewinn):** Keine Einzelmethode ist für kurze, eventarme iPhone-Clips
+      zuverlässig — der Gewinn kommt aus der **Kombination**. `AutoSyncCoordinator`
+      sammelt die unabhängigen Schätzer als **Stimmen** (je Offset + Konfidenz):
+      Tier 0 Zeitstempel · 9.5b Einzelpunkt-Anker · 9.6e Stop→Los-Event · Tier 2
+      Korrelations-Konsens (9.6c) · (falls vorhanden) Tier 1 GPS-UTC / 9.5a Pfad.
+      **Fusionsregel:** stimmen **≥ 2 unabhängige** Stimmen auf **± 2 s** überein →
+      automatisch übernehmen, Label **„hoch"** (grün); sonst kein blinder Lock,
+      sondern **assistierter Manuell-Modus** (siehe unten). Das ersetzt die heutige
+      „niedrige Konfidenz, bitte am Slider prüfen"-Sackgasse durch eine echte
+      Entscheidung. Rein/testbar (Stimmen rein, Beschluss raus).
+      - [x] **9.7a** Stimmen-Aggregation + Übereinstimmungs-/Toleranz-Regel (Core).
+            `SyncVoteFusion` (`Sources/.../Sync/SyncVoteFusion.swift`, rein/testbar):
+            `Vote{offset, confidence, source}` rein → `Result{decision, offset, confidence,
+            level, agreeing}` raus. **Fusionsregel:** Stimmen unter `minVoteConfidence`
+            (Default 0,45 = `medium`-Schwelle, keine echte Information) werden ignoriert;
+            das stärkste Übereinstimmungs-Cluster (zusammenhängendes Offset-Fenster,
+            Spreizung ≤ `tolerance` = ±2 s) gewinnt nach **meisten unabhängigen Quellen**
+            → Summen-Konfidenz → geringster Spreizung. **≥ `minAgreement` (2) verschieden-
+            quellige** Stimmen einig ⇒ `.locked` (konfidenzgewichtetes Mittel, Konfidenz
+            Noisy-OR ≥0,75, Label `.high`/grün); sonst `.manual` (assistierte Eskalation,
+            9.7b) mit dem **besten Einzelvorschlag** zur Slider-Vorpositionierung (`nil`
+            ohne Stimme). Unabhängigkeit = verschiedene `VoteSource` (zwei Korrelations-
+            Stimmen bestätigen sich nicht). **+12 Tests** (`SyncVoteFusionTests`): 2-/3-fach-
+            Lock + Ausreißer-Ausschluss, gleiche-Quelle-kein-Lock, Uneinigkeit→Manuell,
+            Schwach-Stimmen ignoriert, Einzelstimme/keine Stimme, Toleranz-Ränder (=2 s
+            lockt, +0,01 s nicht), Quellen-Präferenz, `minAgreement=3`. `swift build`
+            (App+Core)+`swift test` grün (**175 Tests**, +12; einziger Fehlschlag bleibt der
+            vorbestehende 9.6c-`testConsensusFallsBackToSingleWindowForShortClip`).
+            **Verdrahtet (App):** `ProjectViewModel.autoDetectSync()` baut die Stimmen
+            (Tier 0/1 conf 0,5/0,8 · 9.5b · 9.6e · Tier 2) und ruft `fuse` → Auto-Lock nur
+            bei `.locked`, sonst Anzeige + Eskalation. **Offen:** der UX-Fallback (9.7b).
+      - [x] **9.7b** Assistierter Manuell-Abgleich (UX-Fallback, Industriestandard —
+            RaceRender/DashWare/Telemetry Overlay): **GPS-Speed-Kurve unter dem
+            Scrubber** einblenden, Nutzer zieht ein Video-Event (Stopp/Kurve) auf das
+            passende Telemetrie-Event → **Snap auf nächste GPS-Pause**. Für eventarme
+            Fahrten (Autobahn/Konstantfahrt) die einzig korrekte Lösung; **kein
+            Versagen, sondern bewusste Eskalation.**
+            - **Core** (`Sources/.../Sync/ManualSyncSnap.swift`, rein/testbar):
+              `ManualSyncSnap.snappedOffset(playheadVideoTime:currentOffset:pauses:
+              maxDistance:)` — wählt die dem Abspielkopf **nächste** `.pause`
+              (Telemetrie-Zeit, abhängig vom aktuellen Offset) und liefert den Offset,
+              der deren Mitte **exakt** unter den Abspielkopf legt (`offset = mitte −
+              playheadVideoTime`, Konvention `telemetrieZeit = videoTime + offset`).
+              `maxDistance` (Snap-Fenster) → `nil` außerhalb (freier Drag bleibt).
+            - **App:** `SyncSpeedCurveView` (`Sources/.../Views/`) zeichnet die
+              GPS-Speed-Kurve in **Video-Zeit** (verschiebt sich mit dem Offset),
+              `.pause`-Bänder (orange) als Snap-Ziele, Abspielkopf-Linie (isolierte
+              Sub-View → nur sie rendert pro Tick neu). Horizontaler Drag → Offset
+              (`ProjectViewModel.setTotalOffset`, `pauseRanges`); Loslassen rastet via
+              `ManualSyncSnap` auf die nächste Pause im ±2,5-s-Fenster ein
+              (Live-Highlight grün). Unter dem Scrubber im Editor eingebunden.
+            - **Tests:** +8 (`ManualSyncSnapTests`), alle grün. `swift build`
+              (App+Core)+`swift test` grün (**183 Tests**, +8; einziger Fehlschlag bleibt
+              der vorbestehende 9.6c-`testConsensusFallsBackToSingleWindowForShortClip`).
+      - [x] **9.8 Sync-UX-Überarbeitung (geteilte Zeitachse + Direkt-Manipulation).**
+            Auslöser: der geführte Manuell-Abgleich (9.7b) war für Nutzer unklar —
+            Scrubber-Playhead und Kurven-Playhead lagen **nicht** übereinander (Layout:
+            der `Slider` war durch Play-Button/Zeit-Labels seitlich eingerückt, die Kurve
+            volle Breite), und drei unverbundene Offset-Regler (Kurve, „Aus Bewegung",
+            ±120-s-Slider + Marker-Legende) plus Absolutzahlen (+2709 s) verwirrten.
+            Recherche (RaceRender/Telemetry Overlay/DashWare/NLE-Timelines) bestätigte:
+            ein gemeinsamer Playhead, Direkt-Manipulation mit Snap, Klartext-Offset.
+            - **`SyncTimelineView`** (neu, ersetzt `SyncSpeedCurveView`): Transport +
+              Scrubber + GPS-Kurve in **einer** Geometrie (volle Breite, keine
+              Einrückung, **eine** `GeometryReader` für die Breite, feste
+              `lanesHeight`) mit **einem** durchgehenden Abspielkopf → Video- und
+              Kurvenposition liegen übereinander. Eigener Scrub-Track (statt `Slider`).
+              Zeit-getriebene Sub-Views (`ScrubHead`/`CurveHead`) isoliert → nur sie
+              rendern pro ~30-Hz-Tick. km/h-Wert am Playhead als Live-Verifikation.
+              ⌥ hält das Einrasten an (freier Drag). Drag/Snap (`ManualSyncSnap`) unverändert.
+            - **`EditorView`-Sync-Panel:** ±120-s-Slider + Marker-Legende **entfernt**;
+              ersetzt durch **Klartext-Readout** („Telemetrie 6,4 s später (154 F)" —
+              nennt Objekt+Richtung+Frames, vermeidet Vorzeichen-Verwirrung) +
+              **Frame-/0,1-s-Nudge-Buttons** (Richtung = Ziehrichtung der Kurve). Auto-
+              Stufen zu **einer** kompakten Zeile zusammengeführt. Einmaliger
+              **`SyncCoachCard`**-Onboarding-Hinweis.
+            - **Core/Model:** `LoadedVideo.nominalFrameRate` (aus `.nominalFrameRate`),
+              `ProjectViewModel.videoFrameRate` + `nudgeTelemetry(earlierBy:)`.
+            - **⚠️ Layout-Falle (teuer gefunden, hier festhalten):** Ein **langer
+              einzeiliger `Text`** in der Bedienspalte (Editor ist das `detail` einer
+              `NavigationSplitView`) meldet über `NSHostingView` eine riesige
+              Mindest-**Breite**; `SplitViewChildController.hostingView(didUpdateMinSize:
+              maxSize:)` kippt daraufhin das **Höhen**-Layout → das `maxHeight:.infinity`-
+              Video greift die ganze Höhe, Controls rutschen unter den Fensterrand (trat
+              nur bei **Querformat**-Clips auf, da deren eingepasste Höhe groß ist).
+              `fixedSize`/`layoutPriority`/`onGeometryChange` halfen **nicht**
+              (`onGeometryChange` crasht sogar re-entrant im selben Pfad). **Regel:**
+              Instruktions-Texte im Split-Detail **kurz/mehrzeilig** halten — Caption +
+              `SyncCoachCard` sind deshalb knapp. Der `GeometryReader` war **nicht** der
+              Übeltäter (Fehlschluss während der Diagnose).
+            - **Drift (Zwei-Punkt/Rate) bewusst ausgeklammert** (offset-only) — separater
+              Folgeschritt (Entscheidung Nutzer 2026-06-19).
+            - **✅ Abgenommen (2026-06-20):** `IMG_9606` (Querformat-iPhone-Clip) — Layout
+              korrekt, GPS-Kurve mit Daten + „Stopp"-Band, Playhead deckungsgleich,
+              Klartext-Offset, Nudge, Onboarding. `swift build` App+Core grün.
 
 ### Phase 10 — Telemetrie-Lücken & Pausen (Auto-Pause, GPS-Dropouts, FIT)
 
@@ -1020,23 +1515,57 @@ näherungsweise für beide; getrennte Positionssätze nur bei Bedarf (Backlog).
 > 10.2) vor/parallel zu 9.6**, da sie den sichtbaren Fehler behebt und 9.6e den
 > Detektor braucht.
 
-- [ ] **10.1 Core-Pause-Detektor (rein, testbar):** `TelemetryGaps`/`PauseDetector`
-      — Lücken-Erkennung (`minGap ~4 s`, median-Δt-robust) + Klassifikation
-      **Pause vs. Dropout** über implizite Geschw. `dist(a,b)/Δt < ~0,8 m/s`. Tests:
-      Pause-Lücke (kleiner Versatz), Dropout-Lücke (großer Versatz), Schwellen-Ränder,
-      mehrere/aneinandergrenzende Lücken.
-- [ ] **10.2 Lücken-bewusste Interpolation (`sample(at:offset:)`):** `.pause` →
+- [x] **10.1 Core-Pause-Detektor (rein, testbar):** `TelemetryGaps`
+      (`Sources/VideoOverlayCore/Sync/TelemetryGaps.swift`) — Lücken-Erkennung
+      (`minGap=4 s`, robust via `max(minGap, medianFactor·median(Δt))`, `medianFactor=5`)
+      + Klassifikation **Pause vs. Dropout** über implizite Geschw. `dist(before,after)/Δt
+      < maxPauseSpeed (0,8 m/s)`. Distanz bevorzugt GPS-Koordinaten (`TelemetryDerivation.
+      haversine`), fällt auf das kumulative Distanzfeld zurück; ohne beides → konservativ
+      Dropout (`impliedSpeed = nil`). `Gap{range, kind, before, after, impliedSpeed}` +
+      `gap(containing:in:)`-Lookup für 10.2. **11 Tests** (`TelemetryGapsTests`): Pause-/
+      Dropout-Lücke, Schwellen-Ränder (Δt, implizite Geschw.), mehrere getrennte Lücken,
+      median-robuste Schwelle bei sparser Quelle, Distanzfeld-Fallback, nicht
+      klassifizierbar→Dropout, Lookup. `swift build`+`swift test` grün (**109 Tests**, +11).
+- [x] **10.2 Lücken-bewusste Interpolation (`sample(at:offset:)`):** `.pause` →
       Stand-Sample (**speed/cadence/power = 0**; Position/**Distanz**/Höhe/Grade
-      **eingefroren**; HR linear überbrückt); `.dropout` → halten. Festen `maxGap=30 s`
-      durch den Detektor ablösen. **Nicht-destruktiv** (Korrektur beim Lesen, Roh-Track
-      bleibt). Tests + Regression auf der getrimmten `evening-ride`-Fixture (9.6g):
-      Clip-Beginn (im Stand) → **0 km/h**, Distanz/Höhenprofil springen nicht.
-- [ ] **10.3 FIT-Timer-Events (explizite Pausen):** `FITTelemetryParser` um
-      `event=timer`/`start/stop` erweitern → `TelemetryTrack.recordingSegments`/
-      `knownPauses` (optional, GPX = `nil`); Detektor **bevorzugt** FIT-Events, fällt
-      sonst auf die Heuristik zurück. Tests gegen FIT-Fixture mit Pause.
-- [ ] **10.4 (Querverweis) Detektor im Auto-Sync:** in **9.6e** den 0-km/h-Boden an
-      Pausen ins Korrelationssignal einsetzen (kein eigener Schritt, nur Abhängigkeit).
+      **eingefroren** auf `before`; HR linear `before↔after` überbrückt); `.dropout` →
+      zeitlich näheres Sample halten. Fester `maxGap=30 s` **entfernt** — `TelemetryTrack`
+      berechnet seine Lücken bei `init` einmalig vor (`public let gaps`, `TelemetryGaps.
+      gaps(in samples:)`) und die Interpolation greift pro Frame ohne Neuberechnung
+      darauf zu; Gap-Pfad nur im **echten Inneren** des Brackets (an den Sample-Zeiten
+      selbst bleibt der reale Messwert). **Nicht-destruktiv** (`samples` unangetastet,
+      Korrektur beim Lesen). `swift build`+`swift test` grün (**111 Tests**: −2 obsolete
+      `maxGap`-Tests, +4 neu — Pause-Stand-Sample, Dropout-Halten, Exakt-Zeit-bleibt-real,
+      + **Fixture-Regression** `evening-ride.gpx`: 36 Lücken/31 Pausen, jeder
+      Pausen-Mittelpunkt → **0 m/s**, Distanz eingefroren). Beide App-Konsumenten
+      (`ProjectViewModel`, `OverlayRasterizer`) profitieren ohne Call-Site-Änderung.
+- [x] **10.3 FIT-Timer-Events (explizite Pausen):** `FITTelemetryParser` dekodiert
+      jetzt zusätzlich `EventMessage` und leitet aus `event=timer`/`stop(All)→start`
+      explizite **Pausen-Intervalle** ab (`knownPauses(from:startDate:)`):
+      Stop→Start-Paar = Pause, abschließender Stop ohne Start (Aufnahme-Ende) zählt
+      nicht. `TelemetryTrack.knownPauses: [ClosedRange<TimeInterval>]?` (optional, **GPX
+      = `nil`**) → `TelemetryGaps.gaps(in:knownPauses:)` **bevorzugt** sie: eine Lücke
+      ist `.pause`, wenn sie ein Pausen-Intervall **überlappt**, sonst `.dropout`; die
+      implizite-Geschw.-Heuristik greift nur bei `knownPauses == nil`. Unterschied
+      `nil` (keine Timer-Events → Heuristik) vs. **leer** (Timer-Events da, aber keine
+      Pause → jede Lücke = echter Dropout). `swift build`+`swift test` grün (**121
+      Tests**, +10): synthetische Timer-Event-Paarung (Stop→Start, dangling Stop, nur
+      Starts→leer, keine Events→nil), `knownPauses` bevorzugt vor Heuristik (überlappt
+      → Pause trotz hoher impliz. Geschw.; leer/nicht-überlappend → Dropout),
+      Durchreichen via `TelemetryTrack.init`, + **Fixture-Regression**
+      `garmin-23129206958_ACTIVITY.fit` (126 Timer-Events → 62 Pausen, alle 52
+      Record-Lücken als Pause klassifiziert, Pausen-Mittelpunkt → **0 m/s**).
+- [x] **10.4 Detektor im Auto-Sync (Referenzsignal-Seite):** `MotionSignal.speed(from:)`
+      ist jetzt **pausen-bewusst** — an jeder als `.pause` erkannten Lücke (`track.gaps`)
+      werden zwei synthetische **0-Punkte** knapp innen (`inset = min(1 s, Dauer/4)`) ins
+      Referenzsignal eingesetzt; der Resampler interpoliert V→0→V und liefert dem
+      Kreuzkorrelator die markante Stopp→Anfahr-Flanke (genau der `evening-ride`-Quasi-
+      Stopp, der bisher als Geister-Geschwindigkeit quer durch die Lücke lief).
+      `.dropout`-Lücken bleiben unangetastet. Fließt unverändert durch `AutoSyncCoordinator`
+      (Kanal `motionMagnitude → .speed`). **+2 Tests** (`testSpeedChannelInjectsPauseFloor`,
+      `testSpeedChannelLeavesDropoutGapAlone`). `swift build`+`swift test` grün (**123 Tests**).
+      *Offen bleibt der Video-/Probe-seitige Anker (visueller Stopp-Nulldurchgang als
+      Korrelations-Seed) — das ist Teil von **Auto-Sync 9.6e** und wird dort umgesetzt.*
 - [ ] **10.5 Verifikation:** echter Clip — Tacho 0 am Stopp, keine Sprünge.
 
 ### Backlog (nach MVP)
@@ -1049,6 +1578,71 @@ näherungsweise für beide; getrennte Positionssätze nur bei Bedarf (Backlog).
 
 ## Entscheidungslog
 
+- **2026-06-19** Phase 9.4: **Eingebettete Telemetrie über ein gebündeltes Rust-CLI
+  statt nativem Swift-Parser.** Nutzer-Vorgabe „funktioniert für praktisch alle
+  Kameras". Ein nativer Parser deckt nur **GoPro-GPMF** ab — Sony/DJI/Insta360 nutzen
+  je eigene, proprietäre Formate; sie alle nativ nachzubauen hieße `telemetry-parser`
+  (Rust, Dutzende Formate) zu reimplementieren. **Entscheidung:** `AdrianEddy/
+  telemetry-parser` als kleines CLI bündeln (rev gepinnt, `Cargo.lock` committet),
+  per stdout-JSON-IPC ansprechen, hinter der `EmbeddedTelemetrySource`-Naht. So bleibt
+  die breite, schwer wartbare Formatlogik in einem **separat signierbaren** Prozess;
+  die Swift-Seite kennt nur ein schmales JSON-Schema (deterministisch testbar).
+  Helfer wird universal gebaut, mit Developer ID + Hardened Runtime signiert und in
+  `Contents/Helpers` eingebettet → die App-Notarisierung deckt ihn ab. Alternative
+  „native GoPro-only" verworfen (deckt die Anforderung nicht); „telemetry-parser als
+  Lib direkt linken" entfällt (Rust↔Swift-FFI/Build-Kopplung; das CLI ist die
+  klarere, signierbare Grenze).
+- **2026-06-19** Phase 10 Bugfix: **`maxPauseSpeed` 0,8 → 1,4 m/s, weil GPS im Stand
+  driftet.** Der Pause/Dropout-Diskriminator (implizite Geschw. = Versatz/Δt) muss
+  stationäre GPS-Drift verkraften: ein echter Stopp unter Bäumen ergab 6,5 m Versatz über
+  7 s = 0,92 m/s und fiel knapp über die alte 0,8-Schwelle (→ fälschlich Dropout, Tacho
+  hielt ~7 km/h). Gemessene Gap-Verteilung der `evening-ride`-Fixture: echte Stopps
+  `0,01…1,16 m/s`, echte Bewegungs-Dropouts `8,4…12,3 m/s` — die Schwelle darf irgendwo in
+  die Leerzone `1,16…8,4`. **Entscheidung:** `1,4 m/s` (≈5 km/h) — Reserve nach oben über
+  die Stopps, riesige Reserve nach unten unter die Dropouts; gängige „stehend vs. fahrend"-
+  Grenze. Nur der GPX-Heuristik-Pfad betroffen; FIT-`knownPauses` (Timer-Events) bleibt
+  exakt. Alternative „GPS-Noise-Floor vom Versatz abziehen" verworfen (zweite Magic Number,
+  ohne Mehrwert — die Schwelle allein trennt die Cluster sauber).
+- **2026-06-19** Phase 10.4: **Der 0-km/h-Boden kommt auf der Referenzsignal-Seite ins
+  Korrelationssignal, nicht erst beim Probe-Matching.** 10.4 war als reiner Querverweis
+  auf 9.6e notiert; tatsächlich teilt sich die Arbeit sauber in zwei unabhängige Hälften.
+  Die **Telemetrie-/Referenz-Seite** (Stillstand als 0-Punkte ins `MotionSignal.speed`)
+  ist mit dem fertigen Pause-Detektor (10.1–10.3, `track.gaps`) **jetzt** umsetzbar und
+  deterministisch testbar — unabhängig vom Optical-Flow-Probe. Die **Video-/Probe-Seite**
+  (visuellen Bewegungsstopp als Seed matchen) bleibt 9.6e. **Entscheidung:** 10.4-Hälfte
+  jetzt erledigen (zwei 0-Punkte je `.pause`-Lücke, `inset = min(1 s, Dauer/4)` → scharfe
+  V→0→V-Flanke nach dem Resampling), 9.6e ergänzt später den Probe-Anker. `.dropout`-Lücken
+  bewusst **nicht** genullt (dort fuhr der Fahrer weiter — ein 0-Boden täuschte einen
+  Stopp vor).
+- **2026-06-19** Phase 9.6c: **Mehrfenster-Konsens gatet auf Peak + Lag-Streuung
+  (MAD), nicht auf PSR.** Die §8.4-Skizze sah `peak≥0,4 ∧ PSR≥3 ∧ Streuung≤0,2 s`
+  vor. Messung (synthetisch sauber vs. Weißrauschen, 33 Fenster): sauberer Lock →
+  Peak 0,99 / PSR **2,3** / MAD **0,02 s**; Rauschen → Peak 0,76 / PSR **3,2** /
+  MAD **50 s**. Die PSR ist im 9.6b-Schmalband-Regime **invertiert** (Rauschen > Lock),
+  also als Gate kontraproduktiv. **Entscheidung:** Joint-Gate = `peak≥0,4 ∧ MAD≤0,2 s`;
+  PSR bleibt für 9.6d-Konfidenz im `Consensus` erhalten, ist aber kein hartes Gate.
+  Streuungsmaß = **gewichtete MAD** (nicht σ), damit der robuste Median konsistent
+  bleibt: eine Fehlleitung wird überstimmt **und** bläht die Streuung nicht auf.
+- **2026-06-19** Phase 10.3: **FIT-Timer-Events haben Vorrang vor der Lücken-Heuristik,
+  aber ändern die Lücken-*Struktur* nicht.** Statt die Pausen-Intervalle direkt als
+  Lücken zu setzen, bleibt die Lücken-Erkennung **strukturell** (Δt-Schwelle über
+  aufeinanderfolgenden Records) — nur die **Klassifikation** prüft bei `knownPauses ≠
+  nil` Überlappung mit einem Pausen-Intervall statt der impliziten Geschwindigkeit. So
+  funktioniert die 10.2-Interpolation (braucht `before`/`after`-Samples) unverändert.
+  **Entscheidung:** `knownPauses` ist ein dreiwertiges Signal — `nil` = Quelle kennt
+  keine Events (GPX → Heuristik), **leer** = Events da, keine Pause (jede Lücke = echter
+  Dropout), gefüllt = exakte Pausen. Ein abschließender Stop ohne folgenden Start
+  (Aufnahme-Ende) ist **keine** Pause. `impliedSpeed` bleibt zur Diagnose erhalten.
+- **2026-06-19** Phase 10.2: **Lücken werden bei `TelemetryTrack.init` einmalig
+  vorberechnet** (`public let gaps`) statt pro `sample(at:)`-Aufruf — die
+  Interpolation läuft im Preview (~30 Hz) und Export (pro Frame) heiß; ein Pro-Frame-
+  Scan+Sort wäre Verschwendung. Der Roh-`samples`-Stand bleibt unangetastet (Lücken
+  sind Metadaten, keine Mutation) → **nicht-destruktiv**. **Entscheidung:** der feste
+  `maxGap=30 s`-Parameter wird **ersatzlos entfernt**, der Detektor (median-robuste
+  ~5-s-Schwelle + Pause/Dropout-Klassifikation) übernimmt die Lücken-Logik komplett;
+  die zwei alten `maxGap`-Tests werden durch gap-bewusste Tests ersetzt. Gap-Pfad nur
+  im echten Bracket-Inneren (`0<f<1`), damit exakte Sample-Zeiten den realen Messwert
+  liefern. Beide App-Konsumenten erben den Fix ohne Call-Site-Änderung.
 - **2026-06-19** Telemetrie-Lücken (Phase 10, `docs/TELEMETRY_GAPS.md`): Garmin
   Auto-Pause (und GPS-Dropouts) erzeugen Zeitlücken; der Stillstand (0 km/h) fehlt in
   der Datei. **Entscheidung:** gemeinsamer, reiner **Pause-Detektor** mit
