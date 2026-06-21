@@ -17,6 +17,13 @@ public enum OverlayModule: String, Codable, CaseIterable, Sendable {
     case speed, distance, map, altitudeProfile, performance, metricsGrid, time
 }
 
+/// Die Einzelwerte des „Leistung"-Moduls. Sie teilen sich eine Ansicht/einen
+/// Hintergrund, lassen sich aber einzeln ein-/ausblenden — die Ansicht passt
+/// ihre Größe an die sichtbaren Werte an. Reihenfolge = Anzeige-Reihenfolge.
+public enum PerformanceMetric: String, Codable, CaseIterable, Sendable {
+    case heartRate, power, cadence
+}
+
 /// Farbe als RGBA-Komponenten (0…1) — Foundation-only, daher in Core.
 /// Die `Color`-Brücke lebt in der App-Schicht.
 public struct RGBAColor: Codable, Equatable, Sendable {
@@ -82,6 +89,10 @@ public struct OverlayCustomization: Codable, Equatable, Sendable {
     /// Modul-Konfiguration; Reihenfolge = Z-Order. In 8.1 noch leer (Layout
     /// Preset-fest), ab 8.2 mit normierten Positionen je Modul.
     public var modules: [ModuleConfig]
+    /// Welche Einzelwerte das „Leistung"-Modul zeigt. `nil` ⇒ alle (sichtbar,
+    /// soweit der Track sie führt) — rückwärtskompatibel zu Projekten vor diesem
+    /// Feld, die den Schlüssel nicht enthalten.
+    public var performanceMetrics: Set<PerformanceMetric>?
 
     public init(
         accent: RGBAColor? = nil,
@@ -89,7 +100,8 @@ public struct OverlayCustomization: Codable, Equatable, Sendable {
         panelOpacity: Double? = nil,
         speedMaxKMH: Double = 60,
         unitSystem: UnitSystem = .metric,
-        modules: [ModuleConfig] = []
+        modules: [ModuleConfig] = [],
+        performanceMetrics: Set<PerformanceMetric>? = nil
     ) {
         self.accent = accent
         self.globalScale = globalScale
@@ -97,6 +109,20 @@ public struct OverlayCustomization: Codable, Equatable, Sendable {
         self.speedMaxKMH = speedMaxKMH
         self.unitSystem = unitSystem
         self.modules = modules
+        self.performanceMetrics = performanceMetrics
+    }
+
+    /// Soll dieser Leistungs-Einzelwert angezeigt werden? `nil`-Set ⇒ alle.
+    /// (Wirkt nur als Nutzer-Wahl; die tatsächliche Anzeige verlangt zusätzlich,
+    /// dass der Track den Wert führt.)
+    public func showsPerformanceMetric(_ metric: PerformanceMetric) -> Bool {
+        performanceMetrics?.contains(metric) ?? true
+    }
+
+    /// Die vom Nutzer gewünschten Leistungs-Werte als konkrete Menge
+    /// (`nil` ⇒ alle). Für Renderer, die eine Menge erwarten.
+    public var visiblePerformanceMetrics: Set<PerformanceMetric> {
+        performanceMetrics ?? Set(PerformanceMetric.allCases)
     }
 
     /// Neutraler Ausgangszustand: alle Stil-Felder auf Preset-Default (`nil`),

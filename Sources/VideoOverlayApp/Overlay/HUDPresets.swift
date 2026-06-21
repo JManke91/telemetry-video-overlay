@@ -49,7 +49,7 @@ struct HUDOverlay: View {
                 // Array-Reihenfolge = Z-Order (frühe Einträge liegen hinten).
                 ForEach(modules.indices, id: \.self) { i in
                     let config = modules[i]
-                    if config.isVisible && availability.has(config.module) {
+                    if config.isVisible && hasVisibleContent(config.module, availability) {
                         moduleView(config.module,
                                    isPortrait: isPortrait,
                                    theme: theme,
@@ -65,6 +65,17 @@ struct HUDOverlay: View {
     }
 
     private var total: Double? { track.totalDistance }
+
+    /// Hat ein Modul tatsächlich etwas anzuzeigen? Für die meisten Module = ob
+    /// der Track die Daten führt. Beim „Leistung"-Modul zusätzlich: ist mindestens
+    /// einer der vom Nutzer gewählten Einzelwerte vorhanden? (Alle abgewählt ⇒
+    /// das ganze Panel inkl. Hintergrund entfällt — kein leerer Kasten.)
+    private func hasVisibleContent(_ module: OverlayModule, _ availability: MetricAvailability) -> Bool {
+        guard module == .performance else { return availability.has(module) }
+        return PerformanceMetric.allCases.contains { metric in
+            availability.has(metric) && customization.showsPerformanceMetric(metric)
+        }
+    }
 
     /// Dispatcher: rendert ein einzelnes Modul im Stil des aktuellen Presets.
     /// Die preset-spezifische „Chrome" (Glas-Panel vs. nackter Text-Schatten)
@@ -192,34 +203,37 @@ struct HUDOverlay: View {
     @ViewBuilder
     private func performanceModule(isPortrait: Bool, theme: HUDTheme, scale: CGFloat) -> some View {
         let availability = MetricAvailability(track: track)
+        // Vom Nutzer gewählte Einzelwerte (nil ⇒ alle); die tatsächliche Anzeige
+        // verlangt zusätzlich, dass der Track den Wert führt (`shows(_:)`).
+        let visible = customization.visiblePerformanceMetrics
         switch preset {
         case .cleanMinimal:
-            PerformancePanel(sample: sample, availability: availability, theme: theme, scale: scale,
-                             axis: .horizontal, valueSize: isPortrait ? 24 : 26)
+            PerformancePanel(sample: sample, availability: availability, visibleMetrics: visible,
+                             theme: theme, scale: scale, axis: .horizontal, valueSize: isPortrait ? 24 : 26)
                 .hudTextShadow(scale)
         case .sportDynamic:
-            PerformancePanel(sample: sample, availability: availability, theme: theme, scale: scale,
-                             axis: .horizontal, valueSize: isPortrait ? 24 : 28)
+            PerformancePanel(sample: sample, availability: availability, visibleMetrics: visible,
+                             theme: theme, scale: scale, axis: .horizontal, valueSize: isPortrait ? 24 : 28)
                 .glassPanel(theme, scale: scale, padH: isPortrait ? 20 : 22, padV: isPortrait ? 10 : 12)
         case .dataDense:
-            PerformancePanel(sample: sample, availability: availability, theme: theme, scale: scale,
-                             axis: .horizontal, valueSize: 26)
+            PerformancePanel(sample: sample, availability: availability, visibleMetrics: visible,
+                             theme: theme, scale: scale, axis: .horizontal, valueSize: 26)
                 .glassPanel(theme, scale: scale)
         case .actionCamClassic:
             // Trittfrequenz / Herzfrequenz / Power als gestapelte Glow-Readouts
-            // (rechtsbündig), nur die vom Track geführten Felder.
+            // (rechtsbündig); nur die vom Track geführten UND gewählten Felder.
             VStack(alignment: .trailing, spacing: 14 * scale) {
-                if availability.cadence {
+                if availability.has(.cadence) && visible.contains(.cadence) {
                     ClassicReadout(label: "Trittfrequenz", value: TelemetryFormat.whole(sample.cadence),
                                    unit: "RPM", scale: scale, alignment: .trailing,
                                    valueSize: isPortrait ? 46 : 52)
                 }
-                if availability.heartRate {
+                if availability.has(.heartRate) && visible.contains(.heartRate) {
                     ClassicReadout(label: "Herzfrequenz", value: TelemetryFormat.whole(sample.heartRate),
                                    unit: "BPM", scale: scale, alignment: .trailing,
                                    valueSize: isPortrait ? 46 : 52)
                 }
-                if availability.power {
+                if availability.has(.power) && visible.contains(.power) {
                     ClassicReadout(label: "Leistung", value: TelemetryFormat.whole(sample.power),
                                    unit: "W", scale: scale, alignment: .trailing,
                                    valueSize: isPortrait ? 46 : 52)
@@ -271,6 +285,15 @@ extension MetricAvailability {
         case .altitudeProfile: return altitude
         case .performance:     return hasAnyPerformance
         case .metricsGrid, .time: return true
+        }
+    }
+
+    /// Führt der Track diesen Leistungs-Einzelwert?
+    func has(_ metric: PerformanceMetric) -> Bool {
+        switch metric {
+        case .heartRate: return heartRate
+        case .power:     return power
+        case .cadence:   return cadence
         }
     }
 }
@@ -354,6 +377,26 @@ extension OverlayModule {
         case .performance:     return "heart.fill"
         case .metricsGrid:     return "square.grid.2x2.fill"
         case .time:            return "clock.fill"
+        }
+    }
+}
+
+extension PerformanceMetric {
+    /// Anzeigename in der Leistungs-Untergruppe des Inspectors.
+    var title: String {
+        switch self {
+        case .heartRate: return "Herzfrequenz"
+        case .power:     return "Leistung"
+        case .cadence:   return "Trittfrequenz"
+        }
+    }
+
+    /// SF-Symbol passend zum Einzelwert (deckt sich mit dem HUD-Icon).
+    var icon: String {
+        switch self {
+        case .heartRate: return "heart.fill"
+        case .power:     return "bolt.fill"
+        case .cadence:   return "arrow.triangle.2.circlepath"
         }
     }
 }

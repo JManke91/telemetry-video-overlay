@@ -10,6 +10,29 @@ Daten-Overlay → Export.
 
 ## Aktueller Stand / Nächster Schritt
 
+- **Stand (2026-06-21, granulare „Leistung" — Einzelwerte ein-/ausblendbar):** Das
+  „Leistung"-Modul (`OverlayModule.performance`) bündelte Herzfrequenz/Power/Tritt-
+  frequenz und ließ sich nur als Ganzes schalten. Jetzt lassen sich die drei Werte
+  **einzeln** ein-/ausblenden, bleiben aber **eine Ansicht mit einem gemeinsamen
+  Hintergrund** — die Ansicht **schrumpft passend** auf die sichtbaren Werte (das war
+  schon so: `PerformancePanel` baut sein `items`-Array dynamisch und der HStack/VStack
+  samt `.background()` skaliert mit; die Nutzer-Wahl wird nur mit dem bestehenden
+  `MetricAvailability`-Filter ge-AND-et). **Core:** neuer `PerformanceMetric`-Enum
+  (`heartRate/power/cadence`, `String`-Codable wie `OverlayModule`) +
+  `OverlayCustomization.performanceMetrics: Set<PerformanceMetric>?` (**`nil` ⇒ alle**,
+  spiegelt das `accent`/`panelOpacity`-Muster → **alte `.voproj` dekodieren unverändert,
+  kein Versions-Bump**) mit `showsPerformanceMetric(_:)`/`visiblePerformanceMetrics`.
+  **App:** `MetricAvailability.has(PerformanceMetric)`, `PerformancePanel.visibleMetrics`
+  + Filter, `actionCamClassic`-Readouts gefiltert; `HUDOverlay.hasVisibleContent(...)`
+  blendet das **ganze Panel** aus, wenn alle drei abgewählt sind (Nutzer-Entscheid:
+  kein leerer Kasten). Inspector („Overlay anpassen" → Modul-Liste): unter dem
+  „Leistung"-Toggle drei eingerückte Unter-Toggles (nur sichtbar wenn Modul an +
+  `hasAnyPerformance`; je Wert deaktiviert, wenn der Track ihn nicht führt).
+  `ProjectViewModel.isPerformanceMetricVisible/setPerformanceMetricVisible`;
+  `resetModule(.performance)` setzt die Auswahl auf `nil` zurück. Pre-/Export teilen
+  `HUDOverlay` → WYSIWYG bleibt. `swift build` + `swift test` grün (**192 Tests**, +5
+  `OverlayCustomizationTests` inkl. Legacy-JSON-ohne-Key-Dekodierung). Reine Core+App-
+  Edits, keine neuen App-Quelldateien → **kein** `gen-project.sh` nötig.
 - **Stand (2026-06-20, neues Preset „Action Cam Classic" aus Claude Design):**
   Viertes Overlay-Preset eingebunden (Design-Projekt „Telemetry HUD Preview").
   Klassischer Action-Cam-Look: fettes kursives Glow-Text **ohne Panels** —

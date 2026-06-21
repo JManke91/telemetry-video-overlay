@@ -96,6 +96,62 @@ final class OverlayCustomizationTests: XCTestCase {
         XCTAssertEqual(c.modules[1].position, NormalizedPoint(x: 0.9, y: 0.1))
     }
 
+    // MARK: - Leistungs-Einzelwerte (granulare Leistung)
+
+    /// `nil`-Auswahl bedeutet „alle sichtbar" — die rückwärtskompatible Default.
+    func testPerformanceMetricsNilMeansAllVisible() {
+        let c = OverlayCustomization.default
+        XCTAssertNil(c.performanceMetrics)
+        for metric in PerformanceMetric.allCases {
+            XCTAssertTrue(c.showsPerformanceMetric(metric))
+        }
+        XCTAssertEqual(c.visiblePerformanceMetrics, Set(PerformanceMetric.allCases))
+    }
+
+    /// Eine konkrete Auswahl blendet genau die abgewählten Werte aus.
+    func testPerformanceMetricsExplicitSelection() {
+        var c = OverlayCustomization.default
+        c.performanceMetrics = [.heartRate, .cadence]   // Power abgewählt
+        XCTAssertTrue(c.showsPerformanceMetric(.heartRate))
+        XCTAssertTrue(c.showsPerformanceMetric(.cadence))
+        XCTAssertFalse(c.showsPerformanceMetric(.power))
+        XCTAssertEqual(c.visiblePerformanceMetrics, [.heartRate, .cadence])
+    }
+
+    /// Alle abgewählt: leere Menge, nichts sichtbar (der Renderer blendet dann
+    /// das ganze Panel aus).
+    func testPerformanceMetricsAllDeselected() {
+        var c = OverlayCustomization.default
+        c.performanceMetrics = []
+        for metric in PerformanceMetric.allCases {
+            XCTAssertFalse(c.showsPerformanceMetric(metric))
+        }
+        XCTAssertTrue(c.visiblePerformanceMetrics.isEmpty)
+    }
+
+    /// **Kern-Garantie:** ein altes `.voproj` ohne den Schlüssel dekodiert zu
+    /// `nil` (= alle sichtbar) — kein Bruch bestehender Projekte.
+    func testDecodingLegacyJSONWithoutKeyKeepsAllVisible() throws {
+        // JSON ganz ohne `performanceMetrics`-Feld.
+        let json = """
+        {"globalScale":1,"speedMaxKMH":60,"unitSystem":"metric","modules":[]}
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(OverlayCustomization.self, from: json)
+        XCTAssertNil(decoded.performanceMetrics)
+        XCTAssertTrue(decoded.showsPerformanceMetric(.power))
+        XCTAssertEqual(decoded.visiblePerformanceMetrics, Set(PerformanceMetric.allCases))
+    }
+
+    /// Die Auswahl übersteht einen Codable-Round-Trip exakt.
+    func testPerformanceMetricsRoundTrip() throws {
+        var original = OverlayCustomization.default
+        original.performanceMetrics = [.power]
+        let data = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(OverlayCustomization.self, from: data)
+        XCTAssertEqual(decoded, original)
+        XCTAssertEqual(decoded.performanceMetrics, [.power])
+    }
+
     // MARK: - Einheiten-Umrechnung (Phase 8.3)
 
     private let acc = 1e-9

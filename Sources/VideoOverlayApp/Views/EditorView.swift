@@ -713,6 +713,23 @@ private struct OverlayInspector: View {
                 }
                 .disabled(!available)
                 .help(available ? "" : "Dieses Feld führt der geladene Track nicht.")
+
+                // „Leistung" bündelt drei Einzelwerte in einer Ansicht — sie
+                // lassen sich einzeln ein-/ausblenden (die Ansicht schrumpft mit).
+                if module == .performance,
+                   project.isModuleVisible(module, isPortrait: isPortrait),
+                   availability.hasAnyPerformance {
+                    ForEach(PerformanceMetric.allCases, id: \.self) { metric in
+                        let metricAvailable = availability.has(metric)
+                        Toggle(isOn: performanceMetricBinding(metric)) {
+                            Label(metric.title, systemImage: metric.icon)
+                        }
+                        .toggleStyle(.checkbox)
+                        .padding(.leading, 22)
+                        .disabled(!metricAvailable)
+                        .help(metricAvailable ? "" : "Dieser Wert liegt im geladenen Track nicht vor.")
+                    }
+                }
             }
         }
     }
@@ -752,6 +769,13 @@ private struct OverlayInspector: View {
         Binding(
             get: { project.isModuleVisible(module, isPortrait: isPortrait) },
             set: { project.setModuleVisible(module, $0, isPortrait: isPortrait) }
+        )
+    }
+
+    private func performanceMetricBinding(_ metric: PerformanceMetric) -> Binding<Bool> {
+        Binding(
+            get: { project.isPerformanceMetricVisible(metric) },
+            set: { project.setPerformanceMetricVisible(metric, $0) }
         )
     }
 

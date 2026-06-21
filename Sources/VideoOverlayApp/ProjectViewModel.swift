@@ -529,6 +529,23 @@ final class ProjectViewModel {
         }
     }
 
+    // MARK: - Leistungs-Einzelwerte (Phase: granulare Leistung)
+
+    /// Soll dieser Leistungs-Einzelwert (Herz/Power/Tritt) gezeigt werden?
+    /// `nil`-Auswahl ⇒ alle sichtbar (rückwärtskompatibel).
+    func isPerformanceMetricVisible(_ metric: PerformanceMetric) -> Bool {
+        customization.showsPerformanceMetric(metric)
+    }
+
+    /// Schaltet einen einzelnen Leistungs-Wert. Beim ersten Eingriff wird die
+    /// bislang `nil`-Auswahl („alle") zu einer konkreten Menge materialisiert,
+    /// damit das Abwählen eines Werts die anderen erhält.
+    func setPerformanceMetricVisible(_ metric: PerformanceMetric, _ visible: Bool) {
+        var set = customization.performanceMetrics ?? Set(PerformanceMetric.allCases)
+        if visible { set.insert(metric) } else { set.remove(metric) }
+        customization.performanceMetrics = set
+    }
+
     func setModuleScale(_ module: OverlayModule, _ scale: Double, isPortrait: Bool) {
         seedModulesIfNeeded(isPortrait: isPortrait)
         guard let i = moduleIndex(of: module) else { return }
@@ -568,6 +585,8 @@ final class ProjectViewModel {
     /// Setzt ein einzelnes Modul (Position, Sichtbarkeit, Größe) auf seine
     /// Preset-Vorlage zurück. Fehlt es in der Vorlage, landet es neutral mittig.
     func resetModule(_ module: OverlayModule, isPortrait: Bool) {
+        // Beim „Leistung"-Modul auch die Einzelwert-Auswahl zurück auf „alle".
+        if module == .performance { customization.performanceMetrics = nil }
         seedModulesIfNeeded(isPortrait: isPortrait)
         guard let i = moduleIndex(of: module) else { return }
         if let templated = selectedPreset.defaultCustomization(isPortrait: isPortrait)

@@ -441,24 +441,28 @@ struct ElevationProfile: View {
 struct PerformancePanel: View {
     let sample: TelemetrySample
     let availability: MetricAvailability
+    /// Vom Nutzer gewählte Einzelwerte. Default = alle (rückwärtskompatibel zu
+    /// Aufrufern, die noch keine Auswahl durchreichen).
+    var visibleMetrics: Set<PerformanceMetric> = Set(PerformanceMetric.allCases)
     let theme: HUDTheme
     let scale: CGFloat
     var axis: Axis = .horizontal
     var valueSize: CGFloat = 26
 
-    /// Nur die vom Track geführten Felder; ein nie vorhandenes Feld (z. B.
-    /// Power bei GPX) entfällt komplett statt „—".
+    /// Nur die vom Track geführten UND vom Nutzer gewählten Felder. Ein nie
+    /// vorhandenes Feld (z. B. Power bei GPX) oder ein abgewähltes entfällt
+    /// komplett — der HStack/VStack samt Hintergrund schrumpft passend mit.
     private var items: [PerfItem] {
         var result: [PerfItem] = []
-        if availability.heartRate {
+        if availability.heartRate && visibleMetrics.contains(.heartRate) {
             result.append(PerfItem(icon: "heart.fill", value: TelemetryFormat.whole(sample.heartRate), unit: "bpm",
                                    theme: theme, scale: scale, valueSize: valueSize))
         }
-        if availability.power {
+        if availability.power && visibleMetrics.contains(.power) {
             result.append(PerfItem(icon: "bolt.fill", value: TelemetryFormat.whole(sample.power), unit: "W",
                                    theme: theme, scale: scale, valueSize: valueSize))
         }
-        if availability.cadence {
+        if availability.cadence && visibleMetrics.contains(.cadence) {
             result.append(PerfItem(icon: "arrow.triangle.2.circlepath", value: TelemetryFormat.whole(sample.cadence), unit: "rpm",
                                    theme: theme, scale: scale, valueSize: valueSize))
         }
