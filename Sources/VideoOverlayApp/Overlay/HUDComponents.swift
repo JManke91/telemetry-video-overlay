@@ -15,6 +15,11 @@ import VideoOverlayCore
 /// Gesamtdistanz eines Sample-Arrays (größter vorhandener Distanzwert).
 extension Array where Element == TelemetrySample {
     var totalDistance: Double? { compactMap(\.distance).max() }
+    /// Trainings-Maxima der physiologischen Kanäle — Bezugsgröße der
+    /// Sport-Dynamic-Zonen-Gauges (Akt-Wert anteilig am Workout-Maximum).
+    var maxHeartRate: Double? { compactMap(\.heartRate).max() }
+    var maxPower: Double? { compactMap(\.power).max() }
+    var maxCadence: Double? { compactMap(\.cadence).max() }
 }
 
 /// Welche Metriken der Track **überhaupt** führt. Felder, die im gesamten
@@ -140,8 +145,8 @@ struct SpeedGauge: View {
                     style: StrokeStyle(lineWidth: line, lineCap: .round))
                 .rotationEffect(.degrees(135))
                 .shadow(color: theme.accent.opacity(0.55), radius: 7 * scale)
-            // ticks
-            SpeedTicks(theme: theme, scale: scale)
+            // ticks + numeric scale labels (0 / max⅓ / max⅔ / max)
+            SpeedTicks(theme: theme, scale: scale, maxKMH: maxKMH, units: units)
                 .padding(line * 0.6)
             // needle + hub
             NeedleShape()
@@ -162,7 +167,9 @@ struct SpeedGauge: View {
                     .tracking(2 * scale)
                     .foregroundStyle(theme.textSecondary)
             }
-            .offset(y: size * 0.16)
+            // Wert sitzt klar unter der Zeiger-Nabe (Design: Block bei ~58 % der
+            // Tacho-Höhe), sonst überlappt die große Zahl die Mitten-Nabe.
+            .offset(y: size * 0.24)
         }
         .frame(width: size, height: size)
         .animation(.easeOut(duration: 0.25), value: fraction)
@@ -201,26 +208,33 @@ struct SpeedGauge: View {
 }
 
 /// A needle anchored at the gauge center, pointing toward 3-o'clock at 0°
-/// (rotated into place by the gauge).
+/// (rotated into place by the gauge). Length matches the design: tip reaches
+/// ~half the radius, short tail past the hub.
 private struct NeedleShape: Shape {
     func path(in rect: CGRect) -> Path {
         var p = Path()
         let c = CGPoint(x: rect.midX, y: rect.midY)
-        p.move(to: CGPoint(x: c.x - rect.width * 0.06, y: c.y))
-        p.addLine(to: CGPoint(x: c.x + rect.width * 0.34, y: c.y))
+        p.move(to: CGPoint(x: c.x - rect.width * 0.03, y: c.y))
+        p.addLine(to: CGPoint(x: c.x + rect.width * 0.25, y: c.y))
         return p
     }
 }
 
-/// Tick marks around the 270° arc (major every third).
+/// Tick marks around the 270° arc (major every third), with a numeric scale
+/// label inside each major tick (0 / ⅓ / ⅔ / max, in the display unit).
 private struct SpeedTicks: View {
     let theme: HUDTheme
     let scale: CGFloat
+    var maxKMH: Double = 60
+    var units: UnitSystem = .metric
+
     var body: some View {
         Canvas { ctx, size in
             let c = CGPoint(x: size.width / 2, y: size.height / 2)
             let r = size.width / 2
             let count = 9
+            // Skalen-Maximum im Anzeigesystem (km/h bzw. mph).
+            let displayMax = units.speed(fromMPS: maxKMH / 3.6)
             for i in 0...count {
                 let f = Double(i) / Double(count)
                 let ang = Angle.degrees(135 + 270 * f).radians
@@ -232,6 +246,14 @@ private struct SpeedTicks: View {
                 ctx.stroke(path,
                            with: .color(theme.textSecondary.opacity(major ? 0.9 : 0.45)),
                            lineWidth: (major ? 2.5 : 1.5) * scale)
+                if major {
+                    let lr = r - len - 13 * scale
+                    let lp = CGPoint(x: c.x + cos(ang) * lr, y: c.y + sin(ang) * lr)
+                    let label = Text(String(format: "%.0f", displayMax * f))
+                        .font(.system(size: 12.5 * scale, weight: .semibold))
+                        .foregroundStyle(theme.textPrimary.opacity(0.82))
+                    ctx.draw(label, at: lp, anchor: .center)
+                }
             }
         }
     }
@@ -502,6 +524,129 @@ private struct PerfItem: View {
                 Text(unit)
                     .font(.system(size: valueSize * 0.42 * scale, weight: .medium))
                     .foregroundStyle(theme.textSecondary)
+            }
+        }
+    }
+}
+
+// MARK: - Sport-Dynamic Zonen-Gauges
+
+// Phase 8.x — Design-Update „Sport Dynamic" (Claude Design, Datei
+// `Telemetry HUD Preview.dc.html`). Der bisherige flache Icon+Wert-Streifen des
+// Leistungsmoduls wird im Sport-Dynamic-Preset durch drei zonen-codierte
+// Mini-Tachos (Herzfrequenz / Power / Trittfrequenz) ersetzt: ein 270°-Ring,
+// dessen Farbe die aktuelle Belastungszone (Anteil am Workout-Maximum) zeigt,
+// Wert mittig, darunter „max N".
+
+/// Belastungszonen-Farbskala der Sport-Dynamic-Mini-Tachos: Der ganze Ring
+/// nimmt die Farbe der Zone an, in die der aktuelle Anteil (0…1 des
+/// Workout-Maximums) fällt. 1:1 aus der Design-Referenz.
+private struct EffortZone { let upTo: Double; let color: Color }
+private let effortZones: [EffortZone] = [
+    .init(upTo: 0.50, color: Color(hex: 0x3B82F6)),  // Regeneration (blau)
+    .init(upTo: 0.70, color: Color(hex: 0x22D39B)),  // Grundlage (grün)
+    .init(upTo: 0.85, color: Color(hex: 0xFFD23F)),  // Tempo (gelb)
+    .init(upTo: 0.95, color: Color(hex: 0xFF8A3D)),  // Schwelle (orange)
+    .init(upTo: 1.01, color: Color(hex: 0xFF4D2E)),  // Maximal (rot)
+]
+private func effortZoneColor(_ fraction: Double) -> Color {
+    (effortZones.first { fraction <= $0.upTo } ?? effortZones[effortZones.count - 1]).color
+}
+
+/// Ein einzelner zonen-codierter Mini-Tacho: 270°-Ring in der Zonenfarbe,
+/// zentriert Icon + Wert + Einheit, darunter „max N". Geometrie proportional
+/// zur Design-Referenz (viewBox 88, r 33, Strich 7, Punkt r 4.4).
+struct ZoneGauge: View {
+    let icon: String
+    let value: Double?
+    let max: Double?
+    let unit: String
+    let scale: CGFloat
+    var diameter: CGFloat = 80
+
+    private var fraction: Double {
+        guard let value, let max, max > 0 else { return 0 }
+        return min(Swift.max(value / max, 0), 1)
+    }
+    private var color: Color { effortZoneColor(fraction) }
+    private var pointerAngle: Double { (135 + 270 * fraction) * .pi / 180 }
+    /// Skaliert Innen-Typografie mit, falls die Größe vom 80er-Referenz abweicht.
+    private var k: CGFloat { diameter / 80 }
+
+    var body: some View {
+        let g = diameter * scale
+        let ring = g * (66.0 / 88.0)   // gestrichelter Pfadradius = ring/2
+        let lw = g * (7.0 / 88.0)
+        let dot = g * (8.8 / 88.0)
+        VStack(spacing: 3 * scale) {
+            ZStack {
+                // schwacher Voll-Ring, in der aktuellen Zonenfarbe getönt
+                Circle()
+                    .trim(from: 0, to: 0.75)
+                    .stroke(color.opacity(0.22), style: StrokeStyle(lineWidth: lw, lineCap: .round))
+                    .rotationEffect(.degrees(135))
+                    .frame(width: ring, height: ring)
+                // gefüllter Fortschritts-Bogen
+                Circle()
+                    .trim(from: 0, to: 0.75 * fraction)
+                    .stroke(color, style: StrokeStyle(lineWidth: lw, lineCap: .round))
+                    .rotationEffect(.degrees(135))
+                    .frame(width: ring, height: ring)
+                    .shadow(color: color.opacity(0.67), radius: 4 * scale)
+                // Zeiger-Punkt auf dem Ring am aktuellen Wert
+                Circle()
+                    .fill(.white)
+                    .overlay(Circle().strokeBorder(color, lineWidth: 2.2 * scale))
+                    .frame(width: dot, height: dot)
+                    .offset(x: cos(pointerAngle) * ring / 2, y: sin(pointerAngle) * ring / 2)
+                // Mitte: Icon + Wert + Einheit
+                VStack(spacing: 0) {
+                    Image(systemName: icon)
+                        .font(.system(size: 12 * k * scale, weight: .semibold))
+                        .foregroundStyle(color)
+                    Text(TelemetryFormat.whole(value))
+                        .font(.system(size: 23 * k * scale, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                    Text(unit)
+                        .font(.system(size: 8.5 * k * scale, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.5))
+                }
+            }
+            .frame(width: g, height: g)
+            Text("max \(TelemetryFormat.whole(max))")
+                .font(.system(size: 9 * scale, weight: .regular))
+                .foregroundStyle(.white.opacity(0.45))
+        }
+        .animation(.easeOut(duration: 0.25), value: fraction)
+    }
+}
+
+/// Das Leistungs-Cluster des Sport-Dynamic-Presets: Herzfrequenz / Power /
+/// Trittfrequenz als zonen-codierte Mini-Tachos (Wert ↔ Workout-Maximum). Es
+/// erscheinen nur Werte, die der Track führt UND der Nutzer aktiv gelassen hat
+/// — sind alle weg, entfällt (über `hasVisibleContent`) das ganze Panel.
+struct PerformanceZoneGauges: View {
+    let track: [TelemetrySample]
+    let sample: TelemetrySample
+    let availability: MetricAvailability
+    var visibleMetrics: Set<PerformanceMetric> = Set(PerformanceMetric.allCases)
+    let scale: CGFloat
+    var diameter: CGFloat = 80
+
+    var body: some View {
+        HStack(spacing: 16 * scale) {
+            if availability.heartRate && visibleMetrics.contains(.heartRate) {
+                ZoneGauge(icon: "heart.fill", value: sample.heartRate, max: track.maxHeartRate,
+                          unit: "bpm", scale: scale, diameter: diameter)
+            }
+            if availability.power && visibleMetrics.contains(.power) {
+                ZoneGauge(icon: "bolt.fill", value: sample.power, max: track.maxPower,
+                          unit: "W", scale: scale, diameter: diameter)
+            }
+            if availability.cadence && visibleMetrics.contains(.cadence) {
+                ZoneGauge(icon: "arrow.triangle.2.circlepath", value: sample.cadence, max: track.maxCadence,
+                          unit: "rpm", scale: scale, diameter: diameter)
             }
         }
     }

@@ -212,9 +212,11 @@ struct HUDOverlay: View {
                              theme: theme, scale: scale, axis: .horizontal, valueSize: isPortrait ? 24 : 26)
                 .hudTextShadow(scale)
         case .sportDynamic:
-            PerformancePanel(sample: sample, availability: availability, visibleMetrics: visible,
-                             theme: theme, scale: scale, axis: .horizontal, valueSize: isPortrait ? 24 : 28)
-                .glassPanel(theme, scale: scale, padH: isPortrait ? 20 : 22, padV: isPortrait ? 10 : 12)
+            // Design-Update: zonen-codierte Mini-Tachos statt Icon+Wert-Streifen.
+            PerformanceZoneGauges(track: track, sample: sample, availability: availability,
+                                  visibleMetrics: visible, scale: scale,
+                                  diameter: isPortrait ? 76 : 80)
+                .glassPanel(theme, scale: scale, padH: 18, padV: 12)
         case .dataDense:
             PerformancePanel(sample: sample, availability: availability, visibleMetrics: visible,
                              theme: theme, scale: scale, axis: .horizontal, valueSize: 26)

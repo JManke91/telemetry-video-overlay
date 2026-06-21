@@ -10,6 +10,23 @@ Daten-Overlay → Export.
 
 ## Aktueller Stand / Nächster Schritt
 
+- **Stand (2026-06-21, Design-Update „Sport Dynamic" aus Claude Design):** Das
+  Sport-Dynamic-Preset auf die neue Design-Referenz (Projekt „Telemetry HUD
+  Preview", Datei `Telemetry HUD Preview.dc.html`) gebracht. **Headline-Änderung:**
+  Das Leistungs-Cluster (unten mittig) ist nicht mehr der flache Icon+Wert-Streifen
+  (`PerformancePanel`), sondern **drei zonen-codierte Mini-Tachos** (Herzfrequenz /
+  Power / Trittfrequenz): ein 270°-Ring, dessen Farbe die aktuelle Belastungszone
+  (Anteil am **Workout-Maximum**) zeigt (blau→grün→gelb→orange→rot), Wert mittig,
+  darunter „max N". Neue Komponenten `ZoneGauge` + `PerformanceZoneGauges` in
+  `HUDComponents.swift` (plus `effortZones`-Farbskala); Track-Maxima über neue
+  `Array`-Helfer `maxHeartRate/maxPower/maxCadence`. Der Arc-Tacho (unten links,
+  nur Sport-Dynamic) bekam **numerische Skalenwerte** (0/⅓/⅔/max im Anzeigesystem)
+  an den Haupt-Ticks — `SpeedTicks` zeichnet sie jetzt (km/h↔mph via `units`).
+  Nutzer-Filter (Einzelwert-Sichtbarkeit) + `hasVisibleContent`-Kollaps bleiben
+  unverändert wirksam. Distanz/Karte/Höhenprofil entsprachen dem Design bereits.
+  Nur Sport-Dynamic betroffen (Arc-Stil + Zonen-Gauges sind preset-exklusiv).
+  `swift build` grün. Reine App-Edits, keine neuen Quelldateien → **kein**
+  `gen-project.sh` nötig. **Offen:** Sicht-Abnahme im laufenden App-Lauf.
 - **Stand (2026-06-21, granulare „Leistung" — Einzelwerte ein-/ausblendbar):** Das
   „Leistung"-Modul (`OverlayModule.performance`) bündelte Herzfrequenz/Power/Tritt-
   frequenz und ließ sich nur als Ganzes schalten. Jetzt lassen sich die drei Werte
