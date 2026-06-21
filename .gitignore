@@ -21,6 +21,10 @@ dist/
 tools/telemetry-extractor/target/
 tools/telemetry-extractor/dist/
 
+# Große Video-Test-Fixtures (lokal vorhanden, nicht in Git-Historie aufnehmen).
+# Die zugehörigen .gpx/.fit-Fixtures werden committet.
+Tests/VideoOverlayCoreTests/Fixtures/*.MOV
+
 # macOS
 .DS_Store
 
