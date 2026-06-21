@@ -77,6 +77,16 @@ enum TelemetryFormat {
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
+    /// Wanduhr-Zeitstempel „yyyy/MM/dd HH:mm:ss" für den Action-Cam-Look.
+    /// Wirkt nur, wenn `time` eine absolute Unix-Zeit ist (≥ Jahr 2001);
+    /// relative Zeiten (Sekunden seit Aktivitätsstart) fallen auf `clock` zurück.
+    static func timestamp(_ t: TimeInterval) -> String {
+        guard t >= 978_307_200 else { return clock(t) }   // 2001-01-01 UTC
+        let f = DateFormatter()
+        f.dateFormat = "yyyy/MM/dd HH:mm:ss"
+        return f.string(from: Date(timeIntervalSince1970: t))
+    }
+
     // MARK: Allgemein
 
     static func duration(_ seconds: TimeInterval) -> String {

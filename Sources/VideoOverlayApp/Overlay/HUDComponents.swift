@@ -562,3 +562,252 @@ struct MiniMap: View {
         }
     }
 }
+
+// MARK: - Action-cam classic components
+//
+// Phase 8.4 — übernommen aus Claude Design (Projekt „Telemetry HUD Preview",
+// Datei `swiftui/HUDComponents.swift`, Preset „Action Cam Classic"). Angepasst
+// an die Modul-Architektur der App: an `VideoOverlayCore.TelemetrySample`
+// gebunden, `units`/`TelemetryFormat` statt fester „km/h"/„km", und die Peilung
+// der Kompass-Rose wird aus dem GPS-Track am aktuellen Fortschritt abgeleitet
+// (das Design-Modell hatte kein Heading-Feld). Look: fettes kursives Glow-Text,
+// keine Panels — für helles Tageslicht-Footage.
+
+/// Big italic glow readout (label + value + unit) — the classic naked text style.
+struct ClassicReadout: View {
+    let label: String
+    let value: String
+    let unit: String
+    let scale: CGFloat
+    var alignment: HorizontalAlignment = .leading
+    var valueSize: CGFloat = 52
+
+    var body: some View {
+        VStack(alignment: alignment, spacing: 1 * scale) {
+            Text(label)
+                .font(.system(size: 19 * scale, weight: .medium))
+                .foregroundStyle(.white.opacity(0.95))
+            HStack(alignment: .firstTextBaseline, spacing: 7 * scale) {
+                Text(value)
+                    .font(.system(size: valueSize * scale, weight: .heavy)).italic()
+                    .monospacedDigit()
+                Text(unit)
+                    .font(.system(size: valueSize * 0.38 * scale, weight: .heavy)).italic()
+                    .opacity(0.92)
+            }
+            .foregroundStyle(.white)
+        }
+        .shadow(color: .black.opacity(0.6), radius: 5 * scale, x: 0, y: 2 * scale)
+    }
+}
+
+/// Needle anchored at center, pointing to 3-o'clock at 0° (rotated into place).
+private struct ClassicNeedle: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        let c = CGPoint(x: rect.midX, y: rect.midY)
+        p.move(to: c)
+        p.addLine(to: CGPoint(x: c.x + rect.width * 0.30, y: c.y))
+        return p
+    }
+}
+
+/// Classic 270° multi-color speed tacho (green→yellow→orange→red) with a
+/// needle and a center speed readout. Light/glow look for bright footage.
+struct ClassicSpeedGauge: View {
+    let speed: Double?       // m/s
+    let maxKMH: Double
+    let scale: CGFloat
+    var units: UnitSystem = .metric
+    var diameter: CGFloat = 150
+
+    private struct Seg { let to: Double; let color: Color }
+    private let segs: [Seg] = [
+        .init(to: 0.45, color: Color(hex: 0x46C24A)),
+        .init(to: 0.68, color: Color(hex: 0xE0D040)),
+        .init(to: 0.85, color: Color(hex: 0xF0902E)),
+        .init(to: 1.00, color: Color(hex: 0xEE4A36)),
+    ]
+    /// Einheiten-unabhängig: Speed und Max skalieren beide linear, in km/h
+    /// gerechnet stimmt der Bogen also auch für die mph-Skala.
+    private var f: CGFloat { min(max(CGFloat((speed ?? 0) * 3.6 / max(maxKMH, 0.0001)), 0), 1) }
+
+    var body: some View {
+        let size = diameter * scale
+        let lw = 11 * scale
+        ZStack {
+            ForEach(0..<segs.count, id: \.self) { i in
+                let lo = i == 0 ? 0 : segs[i - 1].to
+                Circle()
+                    .trim(from: 0.75 * lo, to: 0.75 * segs[i].to)
+                    .stroke(segs[i].color, style: StrokeStyle(lineWidth: lw, lineCap: .butt))
+                    .rotationEffect(.degrees(135))
+            }
+            ClassicTicks(scale: scale).padding(lw * 0.5 + 3 * scale)
+            ClassicNeedle()
+                .stroke(Color(hex: 0x3A3A3A), style: StrokeStyle(lineWidth: 4 * scale, lineCap: .round))
+                .rotationEffect(.degrees(135 + 270 * Double(f)))
+            Circle().fill(Color(hex: 0x3A3A3A)).frame(width: 12 * scale, height: 12 * scale)
+            VStack(spacing: 0) {
+                Text(TelemetryFormat.speedValue(speed, units: units))
+                    .font(.system(size: 40 * scale, weight: .heavy)).italic()
+                    .monospacedDigit().foregroundStyle(.white)
+                Text(units.speedUnitLabel.uppercased())
+                    .font(.system(size: 15 * scale, weight: .heavy)).italic()
+                    .tracking(1 * scale).foregroundStyle(.white.opacity(0.92))
+            }
+            .offset(y: size * 0.15)
+            .shadow(color: .black.opacity(0.55), radius: 4 * scale, x: 0, y: 2 * scale)
+        }
+        .frame(width: size, height: size)
+        .animation(.easeOut(duration: 0.25), value: f)
+    }
+}
+
+/// Tick marks for the classic tacho (major every other).
+private struct ClassicTicks: View {
+    let scale: CGFloat
+    var body: some View {
+        Canvas { ctx, size in
+            let c = CGPoint(x: size.width / 2, y: size.height / 2)
+            let r = size.width / 2
+            for i in 0...8 {
+                let f = Double(i) / 8
+                let ang = Angle.degrees(135 + 270 * f).radians
+                let major = i % 2 == 0
+                let len = (major ? 9.0 : 5.0) * scale
+                let o = CGPoint(x: c.x + cos(ang) * r,         y: c.y + sin(ang) * r)
+                let n = CGPoint(x: c.x + cos(ang) * (r - len), y: c.y + sin(ang) * (r - len))
+                var path = Path(); path.move(to: o); path.addLine(to: n)
+                ctx.stroke(path, with: .color(.white.opacity(0.9)), lineWidth: (major ? 2 : 1.2) * scale)
+            }
+        }
+    }
+}
+
+/// Faint grade/pitch dial: a 180° arc, a top dot, and a centered degree value
+/// (grade % → angle of incline).
+struct GradeDial: View {
+    let grade: Double?       // percent
+    let scale: CGFloat
+    var diameter: CGFloat = 110
+
+    private var degrees: String {
+        guard let grade else { return TelemetryFormat.placeholder }
+        return String(format: "%.0f°", atan(grade / 100) * 180 / .pi)
+    }
+
+    var body: some View {
+        let size = diameter * scale
+        ZStack {
+            Path { p in
+                p.addArc(center: CGPoint(x: size / 2, y: size * 0.58),
+                         radius: size * 0.40,
+                         startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
+            }
+            .stroke(.white.opacity(0.7), style: StrokeStyle(lineWidth: 5 * scale, lineCap: .round))
+            Circle().fill(.white)
+                .frame(width: 6.5 * scale, height: 6.5 * scale)
+                .offset(y: -size * 0.22)
+            Text(degrees)
+                .font(.system(size: 30 * scale, weight: .heavy)).italic()
+                .monospacedDigit().foregroundStyle(.white)
+                .offset(y: size * 0.06)
+        }
+        .frame(width: size, height: size)
+        .shadow(color: .black.opacity(0.45), radius: 4 * scale, x: 0, y: 2 * scale)
+    }
+}
+
+/// Compass rose: faint disc, green "N" + GPS track loop, blue heading pointer,
+/// and a bearing caption below. The heading is derived from the GPS track at
+/// the current progress (the source model carries no heading field).
+struct CompassRose: View {
+    let track: [TelemetrySample]
+    let progress: Double
+    let scale: CGFloat
+    var diameter: CGFloat = 130
+
+    private var coords: [CLLocationCoordinate2D] { track.compactMap(\.coordinate) }
+
+    /// Initial bearing (0 = N, clockwise) of the track around the current point.
+    private var bearing: Double {
+        let cs = coords
+        guard cs.count > 1 else { return 0 }
+        let idx = Int(round(min(max(progress, 0), 1) * Double(cs.count - 1)))
+        let a = cs[max(idx - 1, 0)], b = cs[min(idx + 1, cs.count - 1)]
+        let lat1 = a.latitude * .pi / 180, lat2 = b.latitude * .pi / 180
+        let dLon = (b.longitude - a.longitude) * .pi / 180
+        let y = sin(dLon) * cos(lat2)
+        let x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon)
+        let deg = atan2(y, x) * 180 / .pi
+        return (deg + 360).truncatingRemainder(dividingBy: 360)
+    }
+
+    private var bearingLabel: String {
+        let dirs = ["N", "NO", "O", "SO", "S", "SW", "W", "NW"]
+        let i = Int((bearing / 45).rounded()) % 8
+        return String(format: "%.0f°%@", bearing, dirs[i])
+    }
+
+    var body: some View {
+        let size = diameter * scale
+        VStack(spacing: 6 * scale) {
+            ZStack {
+                Circle().fill(Color(hex: 0x969696, alpha: 0.28))
+                    .overlay(Circle().stroke(.white.opacity(0.5), lineWidth: 1 * scale))
+                Text("N")
+                    .font(.system(size: 13 * scale, weight: .heavy)).italic()
+                    .foregroundStyle(Color(hex: 0x5FD06A))
+                    .offset(y: -size * 0.38)
+                GeometryReader { geo in
+                    trackPath(in: geo.size)
+                        .stroke(Color(hex: 0x5FD06A),
+                                style: StrokeStyle(lineWidth: 2.4 * scale, lineCap: .round, lineJoin: .round))
+                        .shadow(color: Color(hex: 0x5FD06A).opacity(0.7), radius: 2 * scale)
+                }
+                .padding(size * 0.24)
+                // heading pointer
+                CompassPointer()
+                    .fill(Color(hex: 0x2E9BFF))
+                    .overlay(CompassPointer().stroke(.white, lineWidth: 1 * scale))
+                    .frame(width: 14 * scale, height: 18 * scale)
+                    .rotationEffect(.degrees(bearing))
+            }
+            .frame(width: size, height: size)
+            Text(bearingLabel)
+                .font(.system(size: 19 * scale, weight: .heavy)).italic()
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.6), radius: 4 * scale, x: 0, y: 2 * scale)
+        }
+        .shadow(color: .black.opacity(0.45), radius: 4 * scale)
+    }
+
+    private func trackPath(in size: CGSize) -> Path {
+        guard coords.count > 1 else { return Path() }
+        let lats = coords.map(\.latitude), lons = coords.map(\.longitude)
+        let minLat = lats.min()!, maxLat = lats.max()!
+        let minLon = lons.min()!, maxLon = lons.max()!
+        let latR = max(maxLat - minLat, 1e-6), lonR = max(maxLon - minLon, 1e-6)
+        let pts = coords.map { c in
+            CGPoint(x: size.width * CGFloat((c.longitude - minLon) / lonR),
+                    y: size.height * (1 - CGFloat((c.latitude - minLat) / latR)))
+        }
+        var p = Path(); p.move(to: pts[0])
+        for pt in pts.dropFirst() { p.addLine(to: pt) }
+        return p
+    }
+}
+
+/// Up-pointing triangle for the compass heading pointer.
+private struct CompassPointer: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.midX, y: rect.maxY * 0.72))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        p.closeSubpath()
+        return p
+    }
+}

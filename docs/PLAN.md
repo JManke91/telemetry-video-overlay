@@ -10,6 +10,32 @@ Daten-Overlay → Export.
 
 ## Aktueller Stand / Nächster Schritt
 
+- **Stand (2026-06-20, neues Preset „Action Cam Classic" aus Claude Design):**
+  Viertes Overlay-Preset eingebunden (Design-Projekt „Telemetry HUD Preview").
+  Klassischer Action-Cam-Look: fettes kursives Glow-Text **ohne Panels** —
+  Zeitstempel oben links, Gesamtstrecke mittig links, **Kompass-Rose** unten links
+  (GPS-Schleife + aus dem Track abgeleitete Peilung), Tritt/Herz/Power rechts
+  gestapelt, **Neigungs-Dial** unten mittig (Steigung % → Grad), mehrfarbiger
+  **Speed-Tacho** (grün→rot) unten rechts. Eingebunden in die bestehende
+  **Modul-Architektur** (8.2a): das Design lieferte zwar Referenz-SwiftUI im alten
+  Anchored-Layout, wurde aber auf den daten-getriebenen Modul-Dispatcher abgebildet
+  (`map`→Kompass, `altitudeProfile`→Neigungs-Dial, `time`→Zeitstempel,
+  `distance`/`speed`/`performance` neu gestylt). Neue Komponenten in
+  `HUDComponents.swift` (`ClassicReadout`, `ClassicSpeedGauge`, `GradeDial`,
+  `CompassRose`), Theme + Enum-Case in `HUDTheme.swift`, Dispatcher + Vorlage
+  (`defaultModules`, quer & hoch) in `HUDPresets.swift`. `swift build` grün.
+- **Stand (2026-06-20, Bugfix — Ride-Maximum/Speed-Spitzen durch GPS-Sprünge):**
+  Das „Auf Ride-Maximum"-Tacho-Preset zeigte am `evening-ride.gpx` **162 km/h**
+  (real ~45 km/h). **Keine** Einheiten-Verwechslung: `trackMaxSpeedKMH` nimmt
+  korrekt `max()` über die echten Speed-Samples (m/s·3,6). Ursache war ein **GPS-
+  Positionssprung** (≈89,5 m in 1 s ⇒ ~320 km/h Roh-Spitze), den der gleitende
+  Mittelwert nur dämpfte — die Spitze blieb in den Samples (und blitzte so auch im
+  Tacho der Wiedergabe auf). **Fix an der Quelle** (`TelemetryDerivation`): vor der
+  Glättung der **abgeleiteten** Geschwindigkeit ein **Hampel-Filter** (Median +
+  MAD·1.4826, ±7 Samples, 3σ) — ersetzt nur echte Ausreißer, saubere Tracks bleiben
+  unberührt (Strava-Fixture 51→51 km/h, evening-ride 162→47 km/h). Wirkt nur auf
+  **abgeleitete** Speed (GPX); FIT/eingebettete Telemetrie mit echtem Speed-Kanal
+  bleibt unangetastet. **+3 Tests** (`TelemetryDerivationTests`), `swift test` grün.
 - **Stand (2026-06-19, Phase 9.7a abgeschlossen — Stimmen-Fusion (Core)):** Die
   reine, testbare **Aggregations-/Toleranz-Regel** steht (`SyncVoteFusion`,
   `Sources/.../Sync/SyncVoteFusion.swift`). **Stimmen rein, Beschluss raus:**

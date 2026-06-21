@@ -103,6 +103,10 @@ struct HUDOverlay: View {
             SpeedGauge(speed: sample.speed, maxKMH: maxKMH, theme: theme, scale: scale,
                        units: units, style: .compact)
                 .glassPanel(theme, scale: scale)
+        case .actionCamClassic:
+            // Mehrfarbiger Tacho (grün→rot), nacktes Glow-Readout, kein Panel.
+            ClassicSpeedGauge(speed: sample.speed, maxKMH: maxKMH, scale: scale,
+                              units: units, diameter: isPortrait ? 168 : 180)
         }
     }
 
@@ -122,6 +126,12 @@ struct HUDOverlay: View {
             DistancePanel(sample: sample, total: total, theme: theme, scale: scale,
                           units: units, valueSize: 28, barWidth: 220)
                 .glassPanel(theme, scale: scale)
+        case .actionCamClassic:
+            // Gesamtstrecke als großes Glow-Readout (km/mi), kein Panel.
+            ClassicReadout(label: "Gesamtstrecke",
+                           value: TelemetryFormat.distanceValue(total, units: units),
+                           unit: units.distanceUnitLabel.uppercased(),
+                           scale: scale, valueSize: isPortrait ? 46 : 52)
         }
     }
 
@@ -132,15 +142,23 @@ struct HUDOverlay: View {
         case .cleanMinimal: return (.init(width: 210, height: isPortrait ? 130 : 132), 10)
         case .sportDynamic: return (.init(width: 220, height: isPortrait ? 138 : 140), 12)
         case .dataDense:    return (isPortrait ? .init(width: 184, height: 118) : .init(width: 200, height: 128), 10)
+        case .actionCamClassic: return (.init(width: 130, height: 130), 0)   // ungenutzt (CompassRose)
         }
     }
 
     @ViewBuilder
     private func mapModule(isPortrait: Bool, theme: HUDTheme, scale: CGFloat) -> some View {
-        let m = mapSize(isPortrait: isPortrait)
-        MiniMap(track: track, progress: progress, theme: theme, scale: scale)
-            .frame(width: m.size.width * scale, height: m.size.height * scale)
-            .glassPanel(theme, scale: scale, padH: m.pad, padV: m.pad)
+        switch preset {
+        case .actionCamClassic:
+            // Kompass-Rose (GPS-Track-Schleife + Peilung) statt der Mini-Karte.
+            CompassRose(track: track, progress: progress, scale: scale,
+                        diameter: isPortrait ? 120 : 130)
+        default:
+            let m = mapSize(isPortrait: isPortrait)
+            MiniMap(track: track, progress: progress, theme: theme, scale: scale)
+                .frame(width: m.size.width * scale, height: m.size.height * scale)
+                .glassPanel(theme, scale: scale, padH: m.pad, padV: m.pad)
+        }
     }
 
     private func profileSize(isPortrait: Bool) -> CGSize {
@@ -148,19 +166,26 @@ struct HUDOverlay: View {
         case .cleanMinimal: return .init(width: 340, height: isPortrait ? 66 : 60)
         case .sportDynamic: return isPortrait ? .init(width: 340, height: 78) : .init(width: 320, height: 82)
         case .dataDense:    return isPortrait ? .init(width: 380, height: 80) : .init(width: 360, height: 84)
+        case .actionCamClassic: return .init(width: 110, height: 110)   // ungenutzt (GradeDial)
         }
     }
 
     @ViewBuilder
     private func altitudeModule(isPortrait: Bool, theme: HUDTheme, scale: CGFloat) -> some View {
         let availability = MetricAvailability(track: track)
-        let profile = profileSize(isPortrait: isPortrait)
-        let panel = AltitudeProfilePanel(track: track, sample: sample, progress: progress,
-                                         availability: availability, theme: theme, scale: scale,
-                                         units: customization.unitSystem, profileSize: profile)
         switch preset {
-        case .cleanMinimal: panel.hudTextShadow(scale)
-        case .sportDynamic, .dataDense: panel.glassPanel(theme, scale: scale)
+        case .actionCamClassic:
+            // Neigungs-Dial (Steigung % → Grad) statt des Höhenprofils.
+            GradeDial(grade: sample.grade, scale: scale, diameter: isPortrait ? 100 : 110)
+        case .cleanMinimal, .sportDynamic, .dataDense:
+            let profile = profileSize(isPortrait: isPortrait)
+            let panel = AltitudeProfilePanel(track: track, sample: sample, progress: progress,
+                                             availability: availability, theme: theme, scale: scale,
+                                             units: customization.unitSystem, profileSize: profile)
+            switch preset {
+            case .cleanMinimal: panel.hudTextShadow(scale)
+            default:            panel.glassPanel(theme, scale: scale)
+            }
         }
     }
 
@@ -180,6 +205,26 @@ struct HUDOverlay: View {
             PerformancePanel(sample: sample, availability: availability, theme: theme, scale: scale,
                              axis: .horizontal, valueSize: 26)
                 .glassPanel(theme, scale: scale)
+        case .actionCamClassic:
+            // Trittfrequenz / Herzfrequenz / Power als gestapelte Glow-Readouts
+            // (rechtsbündig), nur die vom Track geführten Felder.
+            VStack(alignment: .trailing, spacing: 14 * scale) {
+                if availability.cadence {
+                    ClassicReadout(label: "Trittfrequenz", value: TelemetryFormat.whole(sample.cadence),
+                                   unit: "RPM", scale: scale, alignment: .trailing,
+                                   valueSize: isPortrait ? 46 : 52)
+                }
+                if availability.heartRate {
+                    ClassicReadout(label: "Herzfrequenz", value: TelemetryFormat.whole(sample.heartRate),
+                                   unit: "BPM", scale: scale, alignment: .trailing,
+                                   valueSize: isPortrait ? 46 : 52)
+                }
+                if availability.power {
+                    ClassicReadout(label: "Leistung", value: TelemetryFormat.whole(sample.power),
+                                   unit: "W", scale: scale, alignment: .trailing,
+                                   valueSize: isPortrait ? 46 : 52)
+                }
+            }
         }
     }
 
@@ -194,11 +239,20 @@ struct HUDOverlay: View {
 
     @ViewBuilder
     private func timeModule(theme: HUDTheme, scale: CGFloat) -> some View {
-        let cell = MetricCell(label: "ZEIT", value: TelemetryFormat.clock(sample.time), unit: "",
-                              theme: theme, scale: scale, valueSize: 30, icon: "clock.fill")
         switch preset {
-        case .cleanMinimal: cell.hudTextShadow(scale)
-        case .sportDynamic, .dataDense: cell.glassPanel(theme, scale: scale)
+        case .actionCamClassic:
+            // Voller Wanduhr-Zeitstempel im fetten kursiven Glow-Stil.
+            Text(TelemetryFormat.timestamp(sample.time))
+                .font(.system(size: 24 * scale, weight: .heavy)).italic()
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.65), radius: 5 * scale, x: 0, y: 2 * scale)
+        case .cleanMinimal, .sportDynamic, .dataDense:
+            let cell = MetricCell(label: "ZEIT", value: TelemetryFormat.clock(sample.time), unit: "",
+                                  theme: theme, scale: scale, valueSize: 30, icon: "clock.fill")
+            switch preset {
+            case .cleanMinimal: cell.hudTextShadow(scale)
+            default:            cell.glassPanel(theme, scale: scale)
+            }
         }
     }
 }
@@ -259,6 +313,17 @@ extension HUDPreset {
                    m(.altitudeProfile, 0.228, 0.946)]
                 : [m(.metricsGrid, 0.10, 0.50), m(.map, 0.922, 0.106),
                    m(.altitudeProfile, 0.875, 0.898)]
+        case .actionCamClassic:
+            // Klassisches Action-Cam-Layout: Zeit oben links, Gesamtstrecke
+            // mittig links, Kompass unten links, Tritt/Herz rechts gestapelt,
+            // Neigungs-Dial unten mittig, Tacho unten rechts.
+            return isPortrait
+                ? [m(.time, 0.30, 0.050), m(.distance, 0.26, 0.130),
+                   m(.performance, 0.74, 0.140), m(.map, 0.18, 0.910),
+                   m(.altitudeProfile, 0.50, 0.930), m(.speed, 0.80, 0.895)]
+                : [m(.time, 0.135, 0.070), m(.distance, 0.120, 0.450),
+                   m(.performance, 0.880, 0.380), m(.map, 0.090, 0.840),
+                   m(.altitudeProfile, 0.500, 0.880), m(.speed, 0.885, 0.840)]
         }
     }
 }

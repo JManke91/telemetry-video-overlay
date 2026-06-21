@@ -91,24 +91,40 @@ struct HUDTheme {
         labelWeight:   .semibold,
         cornerRadius:  10,
         material:      .ultraThinMaterial)
+
+    /// Classic action-cam telemetry look — bold italic white glow text, no
+    /// panels (tuned for bright daylight footage). Most of the chrome is
+    /// bespoke per component; the theme mainly carries the shared accent.
+    static let actionCamClassic = HUDTheme(
+        accent:        Color(hex: 0xFF4D2E),
+        panelFill:     Color.clear,
+        panelStroke:   Color.clear,
+        textPrimary:   .white,
+        textSecondary: Color.white.opacity(0.92),
+        valueDesign:   .default,
+        labelWeight:   .bold,
+        cornerRadius:  16,
+        material:      .ultraThinMaterial)
 }
 
 // MARK: - Preset switch
 
 /// The switchable presets. `allCases` powers a Picker; `theme` maps to constants.
 enum HUDPreset: String, CaseIterable, Identifiable {
-    case cleanMinimal = "Clean Minimal"
-    case sportDynamic = "Sport Dynamic"
-    case dataDense    = "Data Dense"
+    case cleanMinimal     = "Clean Minimal"
+    case sportDynamic     = "Sport Dynamic"
+    case dataDense        = "Data Dense"
+    case actionCamClassic = "Action Cam Classic"
 
     var id: String { rawValue }
     var title: String { rawValue }
 
     var theme: HUDTheme {
         switch self {
-        case .cleanMinimal: return .cleanMinimal
-        case .sportDynamic: return .sportDynamic
-        case .dataDense:    return .dataDense
+        case .cleanMinimal:     return .cleanMinimal
+        case .sportDynamic:     return .sportDynamic
+        case .dataDense:        return .dataDense
+        case .actionCamClassic: return .actionCamClassic
         }
     }
 
@@ -116,9 +132,10 @@ enum HUDPreset: String, CaseIterable, Identifiable {
     /// Inspector-Slider, solange der Nutzer keinen Override gesetzt hat.
     var defaultPanelOpacity: Double {
         switch self {
-        case .cleanMinimal: return 0.22
-        case .sportDynamic: return 0.42
-        case .dataDense:    return 0.55
+        case .cleanMinimal:     return 0.22
+        case .sportDynamic:     return 0.42
+        case .dataDense:        return 0.55
+        case .actionCamClassic: return 0.0   // naked glow text, no panels
         }
     }
 }
