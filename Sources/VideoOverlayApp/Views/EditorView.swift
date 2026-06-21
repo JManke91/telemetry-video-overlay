@@ -522,15 +522,19 @@ private struct LayoutEditHint: View {
             Image(systemName: "hand.draw")
                 .font(.title3)
                 .foregroundStyle(.tint)
+            // Bewusst **mehrere kurze** Zeilen statt eines langen Absatzes: ein langer
+            // einzeiliger Text erzwingt sonst über den NavigationSplitView-Detail-Host
+            // eine riesige Mindest-Breite und zerstört das Layout (Seitenleiste klappt
+            // weg, Video greift die ganze Höhe). Vgl. `SyncCoachCard`.
             VStack(alignment: .leading, spacing: 2) {
                 Text("Layout-Modus")
                     .font(.headline)
-                Text("Ziehe die Felder direkt im Video an die gewünschte Position. "
-                     + "Sichtbarkeit und Größe je Feld stellst du im Inspektor rechts ein.")
-                    .font(.callout)
+                Text("Ziehe die Felder direkt im Video an die Position.")
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text("Sichtbarkeit und Größe je Feld: im Inspektor rechts.")
+                    .foregroundStyle(.secondary)
             }
+            .font(.callout)
             Spacer(minLength: 12)
             Button("Verstanden", action: onDismiss)
         }
