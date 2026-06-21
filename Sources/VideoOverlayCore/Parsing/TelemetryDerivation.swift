@@ -6,6 +6,16 @@ public struct DerivationOptions: Sendable {
     /// Gesamt-Fensterbreite (Anzahl Samples, ungerade empfohlen) für die
     /// gleitende Mittelung der abgeleiteten Geschwindigkeit.
     public var speedSmoothingWindow: Int
+    /// Halbe Fensterbreite (Samples je Seite) für die Hampel-Ausreißer-Erkennung
+    /// auf der rohen abgeleiteten Geschwindigkeit. GPS-Sprünge (einzelne falsche
+    /// Fixes) erzeugen physikalisch unmögliche Speed-Spitzen, die der gleitende
+    /// Mittelwert nur dämpft, nicht entfernt — sie verfälschten u.a. das
+    /// Ride-Maximum. Größer = robuster gegen mehrsekündige Glitch-Cluster.
+    public var speedSpikeHalfWindow: Int
+    /// Schwelle (Vielfaches der robusten Streuung, MAD·1.4826) für den
+    /// Hampel-Filter: liegt ein Sample weiter vom lokalen Median entfernt, gilt
+    /// es als Ausreißer und wird durch den Median ersetzt.
+    public var speedSpikeSigma: Double
     /// Halbe Fensterbreite (Samples je Seite) für die Steigungsberechnung.
     /// Größer = glatter, aber träger. Steigung ist sehr rauschempfindlich.
     public var gradeHalfWindow: Int
@@ -17,11 +27,15 @@ public struct DerivationOptions: Sendable {
 
     public init(
         speedSmoothingWindow: Int = 5,
+        speedSpikeHalfWindow: Int = 7,
+        speedSpikeSigma: Double = 3,
         gradeHalfWindow: Int = 10,
         maxGrade: Double = 40,
         minHorizontalDelta: Double = 1.0
     ) {
         self.speedSmoothingWindow = speedSmoothingWindow
+        self.speedSpikeHalfWindow = speedSpikeHalfWindow
+        self.speedSpikeSigma = speedSpikeSigma
         self.gradeHalfWindow = gradeHalfWindow
         self.maxGrade = maxGrade
         self.minHorizontalDelta = minHorizontalDelta
@@ -58,6 +72,11 @@ public enum TelemetryDerivation {
                     speed[i] = max(0, (d1 - d0) / dt)
                 }
             }
+            // GPS-Spitzen (Positionssprünge) vor der Glättung robust entfernen,
+            // sonst überleben sie gedämpft und verfälschen u.a. das Ride-Maximum.
+            speed = hampelFilter(speed,
+                                 halfWindow: options.speedSpikeHalfWindow,
+                                 sigma: options.speedSpikeSigma)
             speed = movingAverage(speed, window: options.speedSmoothingWindow)
             for i in 0..<n { samples[i].speed = speed[i] }
         }
@@ -120,6 +139,28 @@ public enum TelemetryDerivation {
         let h = sin(dLat / 2) * sin(dLat / 2)
             + cos(lat1) * cos(lat2) * sin(dLon / 2) * sin(dLon / 2)
         return 2 * earthRadius * asin(min(1, sqrt(h)))
+    }
+
+    /// Hampel-Filter: ersetzt Ausreißer durch den lokalen Median. Für jedes
+    /// Sample wird im Fenster (±`halfWindow`) der Median und die robuste Streuung
+    /// (MAD·1.4826) bestimmt; weicht das Sample um mehr als `sigma`·Streuung ab,
+    /// gilt es als Ausreißer. Konstante/saubere Signale (MAD = 0) bleiben
+    /// unverändert — nur echte Spitzen werden geglättet.
+    static func hampelFilter(_ values: [Double], halfWindow: Int, sigma: Double) -> [Double] {
+        guard halfWindow > 0, values.count > 2 else { return values }
+        var out = values
+        for i in 0..<values.count {
+            let lo = max(0, i - halfWindow), hi = min(values.count - 1, i + halfWindow)
+            let window = Array(values[lo...hi]).sorted()
+            let median = window[window.count / 2]
+            let deviations = window.map { abs($0 - median) }.sorted()
+            let mad = deviations[deviations.count / 2]
+            let robustSigma = 1.4826 * mad
+            if robustSigma > 0, abs(values[i] - median) > sigma * robustSigma {
+                out[i] = median
+            }
+        }
+        return out
     }
 
     /// Zentriert gleitender Mittelwert über `window` Samples (Ränder verkürzt).

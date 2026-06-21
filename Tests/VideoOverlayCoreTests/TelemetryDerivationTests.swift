@@ -72,6 +72,36 @@ final class TelemetryDerivationTests: XCTestCase {
         XCTAssertTrue(derived.samples.allSatisfy { $0.speed == 99 })
     }
 
+    func testHampelLeavesCleanSignalUnchanged() {
+        // Konstantes Signal: MAD = 0 → kein Sample wird als Ausreißer ersetzt.
+        let values = [Double](repeating: 10, count: 20)
+        XCTAssertEqual(TelemetryDerivation.hampelFilter(values, halfWindow: 7, sigma: 3), values)
+    }
+
+    func testHampelReplacesSingleSpike() {
+        // Stetig variierendes Signal (alle Werte verschieden → MAD > 0) mit einer
+        // groben Spitze, wie ein GPS-Sprung sie erzeugt.
+        var values = (0..<31).map { 10 + Double($0) * 0.1 } // 10.0, 10.1, 10.2 …
+        values[15] = 90 // GPS-Sprung
+        let filtered = TelemetryDerivation.hampelFilter(values, halfWindow: 7, sigma: 3)
+        XCTAssertLessThan(filtered[15], 13)
+    }
+
+    func testSpeedDerivationRejectsGPSSpike() {
+        // Konstante 10 m/s, aber bei einem Punkt springt die Position kurz weit
+        // weg (ein falscher GPS-Fix) und zurück → Spitze von ~80 m/s.
+        var distances = (0...40).map { Double($0) * 10 }
+        distances[20] += 70 // Distanz-Sprung an Index 20
+        let samples = distances.enumerated().map { i, d in
+            TelemetrySample(time: TimeInterval(i), distance: d)
+        }
+        let derived = TelemetryDerivation.derive(TelemetryTrack(samples: samples,
+                                                                startDate: Date(timeIntervalSince1970: 0)))
+        let maxSpeed = derived.samples.compactMap(\.speed).max() ?? 0
+        // Ohne Filter läge das Maximum bei ~45 m/s; mit Filter nahe der echten 10 m/s.
+        XCTAssertLessThan(maxSpeed, 20)
+    }
+
     func testGradeIsClamped() {
         // Sehr steiler künstlicher Anstieg → muss auf maxGrade begrenzt werden.
         let samples = (0...40).map { i in
