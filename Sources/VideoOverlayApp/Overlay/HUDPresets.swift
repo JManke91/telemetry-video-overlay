@@ -15,9 +15,9 @@ import VideoOverlayCore
 // eine Modul-Liste (`OverlayCustomization.modules`, Z-Order = Array-Reihenfolge).
 // `HUDOverlay` rendert jedes sichtbare/verfügbare Modul über einen Dispatcher
 // (`moduleView(...)`) an seinem normierten Mittelpunkt (`.position`). Die Presets
-// liefern über `defaultCustomization(isPortrait:)` nur noch eine **Vorlage** mit
-// den bisherigen Positionen — das Aussehen bleibt (≈) gleich. Interaktion
-// (Drag & Drop, Pro-Modul-Sichtbarkeit/Größe) folgt in 8.2b.
+// liefern über `defaultModules(frame:scale:)` nur noch eine **Vorlage** — die
+// Positionen werden größen-bewusst gepackt (siehe Solver weiter unten).
+// Interaktion (Drag & Drop, Pro-Modul-Sichtbarkeit/Größe) folgt in 8.2b.
 
 /// Liegt über dem Video-Layer (siehe `EditorView`).
 ///
@@ -40,10 +40,15 @@ struct HUDOverlay: View {
             let isPortrait = geo.size.height > geo.size.width
             let availability = MetricAvailability(track: track)
             let theme = HUDTheme.resolved(preset: preset, customization: customization)
-            // Leere Modul-Liste ⇒ Preset-Vorlage (orientierungsabhängig). Sobald
-            // der Nutzer (8.2b) etwas anpasst, trägt `customization.modules`.
+            // Leere Modul-Liste ⇒ größen-bewusste Preset-Vorlage (aus Fläche +
+            // Maßstab gepackt). Sobald der Nutzer (8.2b) etwas anpasst, trägt
+            // `customization.modules`.
+            let perfCount = PerformanceMetric.allCases.filter {
+                availability.has($0) && customization.showsPerformanceMetric($0)
+            }.count
             let modules = customization.modules.isEmpty
-                ? preset.defaultCustomization(isPortrait: isPortrait).modules
+                ? preset.defaultModules(frame: geo.size, scale: globalScale,
+                                        performanceGaugeCount: perfCount)
                 : customization.modules
             ZStack {
                 // Array-Reihenfolge = Z-Order (frühe Einträge liegen hinten).
@@ -300,55 +305,193 @@ extension MetricAvailability {
     }
 }
 
-// MARK: - Preset-Vorlagen (normierte Default-Positionen)
+// MARK: - Preset-Vorlagen (größen-bewusstes Default-Layout)
+
+// Statt hart codierter Eck-Koordinaten (die Modul-Maße ignorierten und sich
+// daher überlappten) packt der Solver jedes Modul **größen-bewusst** an einen
+// Bildschirm-Anker: Es kennt das gerenderte Maß jedes Moduls und setzt es bündig
+// (mit Sicherheitsrand) in die Ecke/Kante, stapelt mehrere Module pro Anker und
+// hält so garantiert Abstand. Die Anker-Zuordnung folgt gängigen Action-Cam-
+// Konventionen (GoPro/Garmin/RaceRender): Karte oben links, Distanz/Zeit oben
+// rechts, Tempo als „Held" unten links, Leistung unten rechts, Höhenprofil als
+// breiter Streifen unten mittig — das Bildzentrum bleibt frei.
+
+/// Bildschirm-Anker für das Default-Layout.
+private enum LayoutAnchor: CaseIterable {
+    case topLeading, topTrailing, bottomLeading, bottomCenter, bottomTrailing
+}
+
+/// Ein Modul, sein Default-Anker und ob es per Default sichtbar ist. Reihenfolge
+/// innerhalb eines Ankers = Stapelreihenfolge ab der Kante; **sichtbare zuerst,
+/// versteckte zuletzt**, damit ein erst später eingeblendetes (zunächst
+/// verstecktes) Modul keinen Spalt zwischen den sichtbaren reißt.
+private struct LayoutSlot {
+    let module: OverlayModule
+    let anchor: LayoutAnchor
+    var visible: Bool = true
+}
 
 extension HUDPreset {
     /// Die Vorlage des Presets als `OverlayCustomization` (Stil neutral, Layout
     /// gesetzt). `HUDOverlay` nutzt nur `.modules`, solange der Nutzer kein
-    /// eigenes Layout angelegt hat. Positionen sind normierte Mittelpunkte
-    /// (0…1) und reproduzieren (≈) die bisherigen Eck-Layouts je Orientierung.
-    func defaultCustomization(isPortrait: Bool) -> OverlayCustomization {
-        OverlayCustomization(modules: defaultModules(isPortrait: isPortrait))
+    /// eigenes Layout angelegt hat.
+    func defaultLayout(frame: CGSize, scale: CGFloat) -> OverlayCustomization {
+        OverlayCustomization(modules: defaultModules(frame: frame, scale: scale))
     }
 
-    private func defaultModules(isPortrait: Bool) -> [ModuleConfig] {
-        func m(_ module: OverlayModule, _ x: Double, _ y: Double) -> ModuleConfig {
-            ModuleConfig(module: module, position: NormalizedPoint(x: x, y: y))
+    /// Normierte Modul-Positionen (0…1, Mittelpunkte), größen-bewusst aus der
+    /// HUD-Fläche (`frame`) und dem Render-Maßstab (`scale`, = kurze Kante / 1080
+    /// · globale Größe) gepackt, sodass nichts überlappt. Enthält **alle** Module
+    /// (versteckte bekommen so trotzdem einen sinnvollen Platz, falls der Nutzer
+    /// sie einblendet). Reihenfolge = Z-Order.
+    ///
+    /// `performanceGaugeCount` = wie viele Leistungs-Tachos tatsächlich erscheinen
+    /// (Track führt den Wert UND Nutzer hat ihn aktiv) — die vertikale Spalte
+    /// unten rechts ist so hoch wie nötig, damit ihre Unterkante bündig mit
+    /// Tempo/Höhenprofil auf der unteren Kante sitzt.
+    func defaultModules(frame: CGSize, scale: CGFloat,
+                        performanceGaugeCount: Int = 3) -> [ModuleConfig] {
+        let isPortrait = frame.height > frame.width
+        let slots = layoutSlots(isPortrait: isPortrait)
+        let w = max(frame.width, 1), h = max(frame.height, 1)
+        // Sicherheitsrand (≈ title-safe) + Stapelabstand, in Design-Punkten · scale.
+        let inset = 38 * scale
+        let gap = 14 * scale
+
+        // Gerendertes Maß eines Moduls in Pixeln (Design-Punkt · scale).
+        func box(_ m: OverlayModule) -> CGSize {
+            var s = moduleDesignSize(m, isPortrait: isPortrait)
+            // Leistungs-Spalte: Höhe aus der echten Tacho-Zahl, damit die
+            // Unterkante auf der gemeinsamen unteren Kante sitzt (siehe
+            // `performanceColumnHeight`). Nur im Sport-Dynamic relevant.
+            if m == .performance, self == .sportDynamic {
+                s.height = performanceColumnHeight(gaugeCount: performanceGaugeCount,
+                                                   isPortrait: isPortrait)
+            }
+            return CGSize(width: s.width * scale, height: s.height * scale)
+        }
+
+        // Pro Anker stapeln; Position jedes Moduls unabhängig berechnet.
+        var positions: [OverlayModule: NormalizedPoint] = [:]
+        for anchor in LayoutAnchor.allCases {
+            // Abstand der „Naht-Kante" des nächsten Moduls zur Ankerkante.
+            var cursor = inset
+            for slot in slots where slot.anchor == anchor {
+                let b = box(slot.module)
+                let cy: CGFloat
+                switch anchor {
+                case .topLeading, .topTrailing:
+                    cy = cursor + b.height / 2
+                case .bottomLeading, .bottomCenter, .bottomTrailing:
+                    cy = h - cursor - b.height / 2
+                }
+                let cx: CGFloat
+                switch anchor {
+                case .topLeading, .bottomLeading:   cx = inset + b.width / 2
+                case .topTrailing, .bottomTrailing: cx = w - inset - b.width / 2
+                case .bottomCenter:                 cx = w / 2
+                }
+                positions[slot.module] = NormalizedPoint(
+                    x: Double(min(max(cx / w, 0), 1)),
+                    y: Double(min(max(cy / h, 0), 1)))
+                cursor += b.height + gap
+            }
+        }
+        return slots.map {
+            ModuleConfig(module: $0.module, isVisible: $0.visible,
+                         position: positions[$0.module] ?? NormalizedPoint(x: 0.5, y: 0.5))
+        }
+    }
+
+    /// Anker-Zuordnung je Preset (alle sieben Module).
+    private func layoutSlots(isPortrait: Bool) -> [LayoutSlot] {
+        func s(_ m: OverlayModule, _ a: LayoutAnchor, _ v: Bool = true) -> LayoutSlot {
+            LayoutSlot(module: m, anchor: a, visible: v)
         }
         switch self {
-        case .cleanMinimal:
-            return isPortrait
-                ? [m(.map, 0.855, 0.060), m(.distance, 0.845, 0.126),
-                   m(.speed, 0.185, 0.945), m(.altitudeProfile, 0.50, 0.925),
-                   m(.performance, 0.50, 0.969)]
-                : [m(.distance, 0.10, 0.09), m(.map, 0.90, 0.12),
-                   m(.speed, 0.12, 0.86), m(.altitudeProfile, 0.50, 0.90),
-                   m(.performance, 0.88, 0.93)]
-        case .sportDynamic:
-            return isPortrait
-                ? [m(.map, 0.852, 0.062), m(.distance, 0.852, 0.130),
-                   m(.speed, 0.136, 0.923), m(.altitudeProfile, 0.50, 0.906),
-                   m(.performance, 0.50, 0.965)]
-                : [m(.distance, 0.098, 0.095), m(.map, 0.911, 0.120),
-                   m(.speed, 0.093, 0.834), m(.altitudeProfile, 0.881, 0.891),
-                   m(.performance, 0.50, 0.926)]
+        case .cleanMinimal, .sportDynamic:
+            // Tempo (Held) unten links, Höhenprofil als breiter Streifen unten
+            // mittig, Leistung als schmale vertikale Spalte unten rechts — die
+            // drei sitzen bündig auf derselben unteren Kante (Bildzentrum frei).
+            return [s(.map, .topLeading), s(.distance, .topTrailing),
+                    s(.speed, .bottomLeading), s(.altitudeProfile, .bottomCenter),
+                    s(.performance, .bottomTrailing),
+                    s(.time, .topTrailing, false), s(.metricsGrid, .topLeading, false)]
         case .dataDense:
-            return isPortrait
-                ? [m(.metricsGrid, 0.172, 0.106), m(.map, 0.872, 0.055),
-                   m(.altitudeProfile, 0.228, 0.946)]
-                : [m(.metricsGrid, 0.10, 0.50), m(.map, 0.922, 0.106),
-                   m(.altitudeProfile, 0.875, 0.898)]
+            return [s(.metricsGrid, .topLeading), s(.map, .topTrailing),
+                    s(.altitudeProfile, .bottomCenter),
+                    s(.speed, .bottomLeading, false), s(.distance, .topLeading, false),
+                    s(.performance, .bottomTrailing, false), s(.time, .topTrailing, false)]
         case .actionCamClassic:
-            // Klassisches Action-Cam-Layout: Zeit oben links, Gesamtstrecke
-            // mittig links, Kompass unten links, Tritt/Herz rechts gestapelt,
-            // Neigungs-Dial unten mittig, Tacho unten rechts.
-            return isPortrait
-                ? [m(.time, 0.30, 0.050), m(.distance, 0.26, 0.130),
-                   m(.performance, 0.74, 0.140), m(.map, 0.18, 0.910),
-                   m(.altitudeProfile, 0.50, 0.930), m(.speed, 0.80, 0.895)]
-                : [m(.time, 0.135, 0.070), m(.distance, 0.120, 0.450),
-                   m(.performance, 0.880, 0.380), m(.map, 0.090, 0.840),
-                   m(.altitudeProfile, 0.500, 0.880), m(.speed, 0.885, 0.840)]
+            // Klassisches Action-Cam-Layout: Zeit + Gesamtstrecke oben links,
+            // Tritt/Herz rechts gestapelt, Kompass unten links, Neigungs-Dial
+            // unten mittig, Tacho unten rechts.
+            return [s(.time, .topLeading), s(.distance, .topLeading),
+                    s(.performance, .topTrailing), s(.map, .bottomLeading),
+                    s(.altitudeProfile, .bottomCenter), s(.speed, .bottomTrailing),
+                    s(.metricsGrid, .topTrailing, false)]
+        }
+    }
+
+    /// Höhe der vertikalen Sport-Dynamic-Leistungs-Spalte (Design-Punkte) für
+    /// `n` gestapelte `ZoneGauge`s. Spiegelt deren Geometrie: pro Gauge Ring
+    /// (= diameter) + interner Abstand + „max N"-Zeile, dazwischen der
+    /// `VStack(spacing: 12)`, plus `glassPanel(padV: 12)` oben/unten.
+    private func performanceColumnHeight(gaugeCount: Int, isPortrait: Bool) -> CGFloat {
+        let n = CGFloat(min(max(gaugeCount, 1), 3))
+        let diameter: CGFloat = isPortrait ? 76 : 80
+        let perGauge = diameter + 14        // Ring + 3 Abstand + ~11 „max N"
+        return n * perGauge + (n - 1) * 12 + 24
+    }
+
+    /// Konservatives gerendertes Design-Maß eines Moduls (inkl. Panel-/Text-
+    /// Chrome) im jeweiligen Preset, in Design-Punkten **vor** `scale` — gleiche
+    /// Bezugsbasis wie der Render-Code. Großzügig aufgerundet: der Packer lässt
+    /// dann eher etwas Luft, statt etwas überlappen zu lassen.
+    private func moduleDesignSize(_ module: OverlayModule, isPortrait: Bool) -> CGSize {
+        switch self {
+        case .cleanMinimal:
+            switch module {
+            case .speed:           return CGSize(width: 300, height: 120)
+            case .distance:        return CGSize(width: 250, height: 84)
+            case .map:             return CGSize(width: 230, height: 152)
+            case .altitudeProfile: return CGSize(width: 360, height: isPortrait ? 116 : 110)
+            case .performance:     return CGSize(width: 360, height: 48)
+            case .time:            return CGSize(width: 140, height: 60)
+            case .metricsGrid:     return CGSize(width: 300, height: 300)
+            }
+        case .sportDynamic:
+            switch module {
+            case .speed:           return CGSize(width: isPortrait ? 222 : 262, height: isPortrait ? 222 : 262)
+            case .distance:        return CGSize(width: 264, height: 98)
+            case .map:             return CGSize(width: 244, height: 166)
+            case .altitudeProfile: return CGSize(width: 384, height: isPortrait ? 152 : 156)
+            // Vertikale Spalte: Breite = ein Gauge + Panel, Höhe = bis zu 3 Gauges
+            // (konservativ; bei weniger Werten sitzt die Spalte etwas höher).
+            case .performance:     return CGSize(width: isPortrait ? 112 : 116, height: isPortrait ? 314 : 326)
+            case .time:            return CGSize(width: 150, height: 84)
+            case .metricsGrid:     return CGSize(width: 300, height: 300)
+            }
+        case .dataDense:
+            switch module {
+            case .speed:           return CGSize(width: 162, height: 86)
+            case .distance:        return CGSize(width: 252, height: 92)
+            case .map:             return CGSize(width: isPortrait ? 204 : 220, height: isPortrait ? 138 : 148)
+            case .altitudeProfile: return CGSize(width: 412, height: isPortrait ? 134 : 156)
+            case .performance:     return CGSize(width: 320, height: 60)
+            case .time:            return CGSize(width: 150, height: 76)
+            case .metricsGrid:     return CGSize(width: 300, height: isPortrait ? 300 : 290)
+            }
+        case .actionCamClassic:
+            switch module {
+            case .speed:           return CGSize(width: isPortrait ? 168 : 180, height: isPortrait ? 168 : 180)
+            case .distance:        return CGSize(width: 220, height: 92)
+            case .map:             return CGSize(width: isPortrait ? 120 : 130, height: isPortrait ? 120 : 130)
+            case .altitudeProfile: return CGSize(width: isPortrait ? 100 : 110, height: isPortrait ? 100 : 110)
+            case .performance:     return CGSize(width: 220, height: isPortrait ? 250 : 280)
+            case .time:            return CGSize(width: 150, height: 50)
+            case .metricsGrid:     return CGSize(width: 300, height: 300)
+            }
         }
     }
 }

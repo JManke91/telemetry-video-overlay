@@ -20,6 +20,12 @@ struct LoadedVideo: Equatable {
     var nominalFrameRate: Double = 0
     /// `preferredTransform` der Videospur (Rotation/Spiegelung fürs Display).
     var preferredTransform: CGAffineTransform = .identity
+    /// Geschätzte Datenrate der Videospur in Bits/s (`estimatedDataRate`); `0`,
+    /// falls nicht lesbar. Quelle für Default-/Maximal-Export-Bitrate.
+    var estimatedDataRate: Double = 0
+    /// Codec der Quell-Videospur (FourCC der ersten `CMFormatDescription`); `nil`,
+    /// falls nicht lesbar. Default-Codec für den Export.
+    var codecType: CMVideoCodecType?
     /// Kamera-Hersteller aus den Container-Metadaten (`com.apple.quicktime.make`),
     /// falls vorhanden — für die Uhr-Klassifikation des Auto-Sync (Phase 9.6f).
     var cameraMake: String?
@@ -80,6 +86,9 @@ enum VideoImporter {
             let size = try await track.load(.naturalSize)
             let transform = try await track.load(.preferredTransform)
             let fps = (try? await track.load(.nominalFrameRate)).map(Double.init) ?? 0
+            let dataRate = (try? await track.load(.estimatedDataRate)).map(Double.init) ?? 0
+            let codecType = (try? await track.load(.formatDescriptions))?.first
+                .map(CMFormatDescriptionGetMediaSubType)
             let (make, model) = await Self.cameraIdentity(of: asset)
             let startCoordinate = await Self.startCoordinate(of: asset)
 
@@ -90,6 +99,8 @@ enum VideoImporter {
                 naturalSize: size,
                 nominalFrameRate: fps.isFinite && fps > 0 ? fps : 0,
                 preferredTransform: transform,
+                estimatedDataRate: dataRate.isFinite && dataRate > 0 ? dataRate : 0,
+                codecType: codecType,
                 cameraMake: make,
                 cameraModel: model,
                 startCoordinate: startCoordinate

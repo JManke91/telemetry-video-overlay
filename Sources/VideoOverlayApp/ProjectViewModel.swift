@@ -59,10 +59,23 @@ final class ProjectViewModel {
 
     // MARK: - Auto-Sync (Phase 9.2, Tier 2: Kreuzkorrelation)
 
-    /// Läuft gerade eine Bewegungsanalyse fürs Auto-Sync? (für Button/Spinner).
-    var isAutoSyncing = false
-    /// Fortschritt (0…1) der laufenden Bewegungsanalyse.
-    var autoSyncProgress: Double = 0
+    /// Phasen einer laufenden „Aus Bewegung"-Analyse. Zweistufig, weil die Operation
+    /// **zwei** Abschnitte hat: die *messbare* Frame-Analyse (determinierter Balken,
+    /// 0…1) und die *nicht* einfach instrumentierbare Kreuzkorrelation/Fusion. Letztere
+    /// lief vorher unsichtbar nach 100 % → der Nutzer hielt es für fertig. Die eigene
+    /// `computing`-Phase überbrückt diese Lücke (HIG: **gleiche Balkenform**, nur
+    /// determiniert → indeterminiert — kein Wechsel auf einen Kreis-Spinner).
+    enum AutoSyncPhase: Equatable, Sendable {
+        case idle
+        case analyzing(Double)   // messbare Frame-Analyse, 0…1
+        case computing           // indeterminierte Schätzer-Rechnung
+    }
+
+    /// Aktuelle Phase der „Aus Bewegung"-Analyse (treibt Balken/Spinner/Label).
+    var autoSyncPhase: AutoSyncPhase = .idle
+
+    /// Läuft gerade *irgendeine* Auto-Sync-Phase? (Guard + Ergebnis-Ausblendung.)
+    var isAutoSyncing: Bool { autoSyncPhase != .idle }
     /// Zuletzt datenbasiert erkannter **absoluter** Offset (telemetrieZeit =
     /// videoTime + offset); `nil`, solange keine Analyse lief. Reine Anzeige —
     /// **angewandt** wird er per Slider-Snap über `manualOffset` (überlebt so
@@ -72,6 +85,19 @@ final class ProjectViewModel {
     var detectedConfidence: Double?
     /// Welcher Probe-Kanal das Ergebnis lieferte (Magnitude/Yaw).
     var detectedChannel: VideoMotionChannel?
+    /// Beschluss der letzten Fusion: `.locked` (≥2 unabhängige Stimmen einig →
+    /// blind übernommen) oder `.manual` (nur Vorschlag, Slider unangetastet).
+    /// `nil`, solange keine Analyse lief. Steuert, ob die Ergebnis-Detailzeile eine
+    /// Bestätigung oder die ehrliche „warum nur Vorschlag"-Begründung zeigt.
+    var detectedDecision: SyncVoteFusion.Decision?
+    /// Die Tier-2-Bewegungsschätzung der letzten Analyse (Offset/Konfidenz/Lock-
+    /// Status) — Grundlage der ehrlichen Begründung, *warum* nicht automatisch
+    /// gelockt wurde. `nil`, wenn die Kreuzkorrelation nichts Verwertbares lieferte.
+    var motionEstimate: AutoSyncCoordinator.Estimate?
+    /// Dauer (s) des zuletzt analysierten Bewegungssignals. Unter ~20 s ist kein
+    /// Mehrfenster-Konsens möglich (alle Konsens-Fenster ≥20 s) — fließt in die
+    /// Begründung ein. 0, solange keine Analyse lief.
+    var analyzedMotionDuration: TimeInterval = 0
 
     /// **Phase 9.4 (Tier 1):** Die Kamera, deren eingebettete Telemetrie das
     /// Video lieferte — `nil`, wenn keine vorhanden war. Reine Info (z. B.
@@ -320,13 +346,49 @@ final class ProjectViewModel {
         return abs(manualOffset - target) < 0.05
     }
 
+    /// Ehrliche Begründung, **warum** der letzte Auto-Sync nur einen Vorschlag
+    /// liefert statt automatisch zu locken (nur im `.manual`-Beschluss; `nil` bei
+    /// `.locked` oder ohne Analyse). Unterscheidet zwei grundverschiedene Fälle:
+    ///
+    /// 1. **Quellen widersprechen sich** — die Bewegungs-Kreuzkorrelation hat einen
+    ///    *stabilen* Lock gefunden, der aber nicht mit dem Zeitstempel übereinstimmt
+    ///    (> 2 s auseinander). Dann ist der Bewegungs-Vorschlag der wertvollere
+    ///    (uhren-unabhängig) und sollte an der Kurve geprüft werden.
+    /// 2. **Zu wenig Tempo-Dynamik** — die Kreuzkorrelation fand kein verlässliches
+    ///    Muster (nahezu konstante Geschwindigkeit ⇒ kaum korrelierbare Brems-/
+    ///    Kurven-Events). Der diskriminierende Faktor ist die **Varianz** des
+    ///    (bandpass-gefilterten) Tempo-Signals, **nicht** primär die Cliplänge — ein
+    ///    längerer Clip hilft nur, weil er eher ein dynamisches Ereignis enthält und
+    ///    erst ab ~20 s den robusteren Mehrfenster-Konsens erlaubt. Der Versatz
+    ///    beruht hier weiter auf dem Zeitstempel.
+    var autoSyncLimitationReason: String? {
+        guard detectedDecision == .manual, detectedOffset != nil else { return nil }
+        // Fall 1: Bewegung lieferte einen belastbaren, aber abweichenden Lock.
+        if let motion = motionEstimate, motion.accepted,
+           VideoSync.confidenceLevel(motion.confidence) != .low {
+            return "Bewegungs- und Zeitstempel-Abgleich weichen voneinander ab — "
+                + "Vorschlag bitte an der Kurve prüfen."
+        }
+        // Fall 2: schwache/mehrdeutige Bewegung → zu wenig Tempo-Dynamik.
+        var reason = "Zu wenig Tempo-Varianz für einen Bewegungs-Abgleich "
+            + "(nahezu konstante Geschwindigkeit) — der Versatz beruht weiter auf "
+            + "dem Zeitstempel."
+        if analyzedMotionDuration > 0, analyzedMotionDuration < 20 {
+            reason += " Ein längerer Abschnitt mit Bremsen oder Kurven hilft."
+        }
+        return reason
+    }
+
     /// Verwirft eine vorhandene Auto-Sync-Erkennung (bei Datei-/Projektwechsel,
     /// damit kein veralteter Offset/Label stehen bleibt).
     private func clearDetectedSync() {
         detectedOffset = nil
         detectedConfidence = nil
         detectedChannel = nil
-        autoSyncProgress = 0
+        detectedDecision = nil
+        motionEstimate = nil
+        analyzedMotionDuration = 0
+        autoSyncPhase = .idle
     }
 
     /// **Phase 9.5b:** Berechnet den iPhone-Einzelpunkt-Anker neu, sobald
@@ -362,23 +424,32 @@ final class ProjectViewModel {
     /// Off-main, mit Fortschritt und abbrechbar (das aufrufende `Task`).
     func autoDetectSync() async {
         guard let video, let track, !isAutoSyncing else { return }
-        isAutoSyncing = true
-        autoSyncProgress = 0
+        autoSyncPhase = .analyzing(0)
         importError = nil
-        defer { isAutoSyncing = false }
+        defer { autoSyncPhase = .idle }
 
         do {
             let probes: [VideoMotionChannel: MotionSignal]
             if let imu = embeddedIMU, !imu.isEmpty {
                 // Beste Probe: eingebettete Kamera-IMU (gleiche Uhr, hohe Rate). Kein
-                // teurer Optical-Flow nötig — die Frame-Analyse wird übersprungen.
+                // teurer Optical-Flow nötig — die Frame-Analyse wird übersprungen
+                // (die Phase springt gleich unten auf `.computing`).
                 probes = [.cameraIMU: imu]
-                autoSyncProgress = 1
             } else {
                 // Fallback: Bewegungssignal aus den Frames gewinnen (jede Kamera).
                 let analyzer = VideoMotionAnalyzer()
                 let probe = try await analyzer.analyze(url: video.url) { [weak self] fraction in
-                    Task { @MainActor in self?.autoSyncProgress = fraction }
+                    // Callback kommt von einem Hintergrund-Thread; pro Prozent ein Task.
+                    // Nur in der `analyzing`-Phase und nur monoton wachsend setzen: sonst
+                    // springt der Balken zurück, oder eine **späte** Meldung überschriebe
+                    // die schon begonnene `computing`-Phase (MainActor-Tasks haben keine
+                    // Reihenfolge-Garantie).
+                    Task { @MainActor in
+                        guard let self,
+                              case let .analyzing(current) = self.autoSyncPhase,
+                              fraction > current else { return }
+                        self.autoSyncPhase = .analyzing(fraction)
+                    }
                 }
                 probes = [
                     .motionMagnitude: probe.magnitude,
@@ -397,7 +468,46 @@ final class ProjectViewModel {
             )
             let window = SyncSearchWindow.window(for: trust)
 
-            // --- Stimmen sammeln (Phase 9.7a) ---
+            // Phase 2: ab hier läuft die nicht-instrumentierbare Schätzer-Rechnung →
+            // indeterminierter „Versatz wird berechnet …"-Zustand. Überbrückt die Lücke
+            // nach 100 % Frame-Analyse, in der der Nutzer vorher fälschlich „fertig" las.
+            autoSyncPhase = .computing
+
+            // Vor dem teuren Block billig abbrechen, falls der Nutzer schon weg ist.
+            if Task.isCancelled { return }
+
+            // --- Schwere, reine Core-Schätzer OFF-MAIN ---
+            // `StopGoEventAligner.estimate` und v. a. die Mehrfenster-Kreuzkorrelation
+            // `AutoSyncCoordinator.estimate` sind CPU-gebundene Schleifen über den
+            // (langen) Track — auf dem MainActor fror das die UI bei 100 % ein. In
+            // einen `Task.detached` auslagern: läuft **versions-stabil** auf dem
+            // Cooperative-Pool (anders als ein `nonisolated async`-Helfer, der unter
+            // Swift 6.2/SE-0461 wieder auf dem Caller-Actor liefe). Alle Eingaben sind
+            // `Sendable`-Wertetypen → sauberer Capture ohne `@unchecked`.
+            let priorOffset = autoOffset
+            let extraCenters = window.extraCenterOffsets
+            let maxLag = window.maxLag
+            let (tier2, stopGo): (AutoSyncCoordinator.Estimate?, StopGoEventAligner.Estimate?) =
+                await Task.detached(priority: .userInitiated) {
+                    // 9.6e: Stop→Los-Event-Aligner (nur mit Magnitude-Probe).
+                    let stopGo = probes[.motionMagnitude].flatMap {
+                        StopGoEventAligner.estimate(videoMotion: $0, track: track, prior: priorOffset)
+                    }
+                    // Tier 2: Bewegungssignal-Kreuzkorrelation (Suchmitte = Prior).
+                    let tier2 = AutoSyncCoordinator.estimate(
+                        track: track,
+                        probes: probes,
+                        initialOffset: priorOffset,
+                        extraCenterOffsets: extraCenters,
+                        options: .init(maxLag: maxLag)
+                    )
+                    return (tier2, stopGo)
+                }.value
+
+            // Nach der Rechnung erneut prüfen — nie veraltete Ergebnisse anwenden.
+            if Task.isCancelled { return }
+
+            // --- Stimmen sammeln (Phase 9.7a; günstig, auf dem MainActor) ---
             var votes: [SyncVoteFusion.Vote] = []
 
             // Tier 0/1: Zeitstempel-Anker. Konservativ als **zählende** Stimme, aber
@@ -416,21 +526,10 @@ final class ProjectViewModel {
                 votes.append(.init(offset: anchor.offset, confidence: anchor.confidence,
                                    source: .singlePointAnchor))
             }
-            // 9.6e: Stop→Los-Event-Aligner (nur im Optical-Flow-Pfad mit Magnitude-Probe).
-            if let magnitude = probes[.motionMagnitude],
-               let stopGo = StopGoEventAligner.estimate(videoMotion: magnitude, track: track,
-                                                         prior: autoOffset) {
+            if let stopGo {
                 votes.append(.init(offset: stopGo.offset, confidence: stopGo.confidence,
                                    source: .stopGoEvent))
             }
-            // Tier 2: Bewegungssignal-Kreuzkorrelation (Suchmitte = Zeitstempel-Prior).
-            let tier2 = AutoSyncCoordinator.estimate(
-                track: track,
-                probes: probes,
-                initialOffset: autoOffset,
-                extraCenterOffsets: window.extraCenterOffsets,
-                options: .init(maxLag: window.maxLag)
-            )
             if let tier2 {
                 votes.append(.init(offset: tier2.offset, confidence: tier2.confidence,
                                    source: .crossCorrelation))
@@ -441,6 +540,9 @@ final class ProjectViewModel {
             detectedOffset = fusion.offset
             detectedConfidence = fusion.confidence
             detectedChannel = tier2?.channel // Kanal-Info für die UI (sofern Tier 2 lief).
+            detectedDecision = fusion.decision
+            motionEstimate = tier2
+            analyzedMotionDuration = probes.values.map(\.duration).max() ?? 0
 
             guard fusion.offset != nil else {
                 importError = "Auto-Sync: kein verlässlicher Versatz in den Daten gefunden."
@@ -491,15 +593,48 @@ final class ProjectViewModel {
     /// in `HUDOverlay` entspricht, ändert das Seeding nichts am Aussehen.
     func seedModulesIfNeeded(isPortrait: Bool) {
         guard customization.modules.isEmpty else { return }
-        customization.modules = selectedPreset.defaultCustomization(isPortrait: isPortrait).modules
+        customization.modules = defaultModulesForLayout(isPortrait: isPortrait)
     }
 
     /// Die aktuell wirksame Modul-Liste: das eigene Layout, sonst die
-    /// orientierungsabhängige Preset-Vorlage (= Fallback des `HUDOverlay`).
+    /// größen-bewusste Preset-Vorlage (= Fallback des `HUDOverlay`).
     func effectiveModules(isPortrait: Bool) -> [ModuleConfig] {
-        customization.modules.isEmpty
-            ? selectedPreset.defaultCustomization(isPortrait: isPortrait).modules
-            : customization.modules
+        guard customization.modules.isEmpty else { return customization.modules }
+        return defaultModulesForLayout(isPortrait: isPortrait)
+    }
+
+    /// Die größen-bewusste Preset-Vorlage für die aktuelle Video-Geometrie — eine
+    /// Quelle für Seed, Fallback, Einblenden und Zurücksetzen einzelner Module.
+    private func defaultModulesForLayout(isPortrait: Bool) -> [ModuleConfig] {
+        let ctx = layoutContext(isPortrait: isPortrait)
+        return selectedPreset.defaultModules(frame: ctx.frame, scale: ctx.scale,
+                                             performanceGaugeCount: performanceGaugeCount)
+    }
+
+    /// Wie viele Leistungs-Tachos tatsächlich erscheinen (Track führt den Wert UND
+    /// der Nutzer hat ihn aktiv) — steuert die Höhe der vertikalen Spalte, damit
+    /// ihre Unterkante bündig auf der unteren Kante sitzt.
+    private var performanceGaugeCount: Int {
+        let av = MetricAvailability(track: trackSamples)
+        return PerformanceMetric.allCases.filter {
+            av.has($0) && customization.showsPerformanceMetric($0)
+        }.count
+    }
+
+    /// Fläche + Maßstab für das größen-bewusste Default-Layout. Nutzt die echte
+    /// Video-Anzeigegröße (gleiches Seitenverhältnis wie Preview/Export); fehlt
+    /// sie, ein kanonisches 16:9 bzw. 9:16. `scale` = kurze Kante / 1080 · globale
+    /// Größe, identisch zur Render-Skala in `HUDOverlay` — die resultierenden
+    /// normierten Positionen sind maßstabsunabhängig (Preview ↔ Export ↔ Seed).
+    private func layoutContext(isPortrait: Bool) -> (frame: CGSize, scale: CGFloat) {
+        let frame: CGSize
+        if let s = video?.displaySize, s.width > 0, s.height > 0 {
+            frame = s
+        } else {
+            frame = isPortrait ? CGSize(width: 1080, height: 1920) : CGSize(width: 1920, height: 1080)
+        }
+        let base = max(min(frame.width, frame.height) / 1080, 0.0001)
+        return (frame, base * max(customization.globalScale, 0.0001))
     }
 
     private func moduleIndex(of module: OverlayModule) -> Int? {
@@ -522,8 +657,8 @@ final class ProjectViewModel {
         if let i = moduleIndex(of: module) {
             customization.modules[i].isVisible = visible
         } else if visible {
-            let position = selectedPreset.defaultCustomization(isPortrait: isPortrait)
-                .modules.first { $0.module == module }?.position
+            let position = defaultModulesForLayout(isPortrait: isPortrait)
+                .first { $0.module == module }?.position
                 ?? NormalizedPoint(x: 0.5, y: 0.5)
             customization.modules.append(ModuleConfig(module: module, position: position))
         }
@@ -589,8 +724,8 @@ final class ProjectViewModel {
         if module == .performance { customization.performanceMetrics = nil }
         seedModulesIfNeeded(isPortrait: isPortrait)
         guard let i = moduleIndex(of: module) else { return }
-        if let templated = selectedPreset.defaultCustomization(isPortrait: isPortrait)
-            .modules.first(where: { $0.module == module }) {
+        if let templated = defaultModulesForLayout(isPortrait: isPortrait)
+            .first(where: { $0.module == module }) {
             customization.modules[i] = templated
         } else {
             customization.modules[i].position = NormalizedPoint(x: 0.5, y: 0.5)

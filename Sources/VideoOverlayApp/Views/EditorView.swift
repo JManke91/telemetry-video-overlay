@@ -14,8 +14,6 @@ struct EditorView: View {
     @State private var isEditingLayout = false
     /// Im Inspector/Editor ausgewähltes Modul (für Pro-Modul-Größe).
     @State private var selectedModule: OverlayModule?
-    /// Preset, dessen Anwendung noch bestätigt werden muss (verwirft Anpassungen).
-    @State private var pendingPreset: HUDPreset?
     /// Laufende Auto-Sync-Bewegungsanalyse (Phase 9.3) — abbrechbar.
     @State private var autoSyncTask: Task<Void, Never>?
     /// Einmaliger Hinweis beim ersten Betreten des Layout-Modus (persistiert).
@@ -89,37 +87,64 @@ struct EditorView: View {
 
     // MARK: - Vorschau
 
+    /// **Layout-Konzept (macOS-Best-Practice, statt Einzel-Workarounds):** Vorschau +
+    /// Bedienelemente leben in einem **vertikalen `ScrollView`**, dessen Inhalt per
+    /// `minHeight: proxy.size.height` mindestens das sichtbare Fenster füllt. Dadurch
+    /// *dehnt* sich das Video bei großem Fenster wie bisher, aber bei zu kleinem
+    /// Fenster **scrollt** der Inhalt, statt unten abgeschnitten zu werden (vorher
+    /// griff das `maxHeight:.infinity`-Video die ganze Höhe und drängte die Sync-
+    /// Steuerung aus dem Bild).
+    ///
+    /// Zwei strukturelle Punkte (recherchiert via api-research-specialist,
+    /// `NSHostingView`-Sizing + ScrollView-Mechanik):
+    /// - **`.frame(maxWidth: .infinity)` am Inhalt** ist der eigentliche Fix gegen den
+    ///   Breiten-Leak (kollabiert die Ideal-Breite auf die angebotene Breite unter den
+    ///   min/intrinsic-Proben des Detail-Hosts). **Nicht** der ScrollView — ein
+    ///   vertikaler ScrollView wird so breit wie sein Inhalt und würde den Leak
+    ///   durchreichen. Mehrzeilige Texte behalten zusätzlich `.fixedSize(.vertical)`.
+    /// - **`.padding` liegt *innerhalb* des `minHeight`-Frames**, sonst ist der Inhalt
+    ///   stets um den Padding-Betrag zu hoch und scrollt immer.
     private var previewStack: some View {
         @Bindable var project = project
 
-        return VStack(spacing: 16) {
-            ZStack {
-                Color.black
-                VideoPlayerLayerView(player: controller.player)
-                if let sample = project.currentSample {
-                    HUDOverlay(
-                        track: project.trackSamples,
-                        sample: sample,
-                        progress: project.trackProgress,
-                        preset: project.selectedPreset,
-                        customization: project.customization
-                    )
-                    if isEditingLayout {
-                        LayoutEditLayer(
-                            modules: $project.customization.modules,
-                            track: project.trackSamples,
-                            selectedModule: $selectedModule
-                        )
+        return GeometryReader { proxy in
+            ScrollView(.vertical) {
+                VStack(spacing: 16) {
+                    ZStack {
+                        Color.black
+                        VideoPlayerLayerView(player: controller.player)
+                        if let sample = project.currentSample {
+                            HUDOverlay(
+                                track: project.trackSamples,
+                                sample: sample,
+                                progress: project.trackProgress,
+                                preset: project.selectedPreset,
+                                customization: project.customization
+                            )
+                            if isEditingLayout {
+                                LayoutEditLayer(
+                                    modules: $project.customization.modules,
+                                    track: project.trackSamples,
+                                    selectedModule: $selectedModule
+                                )
+                            }
+                        }
                     }
-                }
-            }
-            .aspectRatio(videoAspect, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .aspectRatio(videoAspect, contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    // Begrenzter Flex: Boden (240) gegen Kollaps, natürliches Ziel
+                    // (480) und Deckel (760), damit ein Hochkant-Clip in einem hohen
+                    // Fenster nicht absurd groß wird (.fit + unbegrenzte Höhe).
+                    .frame(minHeight: 240, idealHeight: 480, maxHeight: 760)
 
-            controlsColumn
+                    controlsColumn
+                }
+                .frame(maxWidth: .infinity)
+                .padding(20)
+                .frame(minHeight: proxy.size.height, alignment: .top)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .padding(20)
     }
 
     /// Alle Bedienelemente unter dem Video (Hinweise, Sync-Zeitachse, Sync-Panel,
@@ -143,7 +168,6 @@ struct EditorView: View {
 
             if project.hasTelemetry {
                 syncControls
-                presetPicker
             } else {
                 Label(
                     "Kein Telemetrie-Track geladen — Overlay zeigt Platzhalterwerte.",
@@ -151,6 +175,8 @@ struct EditorView: View {
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -158,56 +184,6 @@ struct EditorView: View {
     /// Führt der geladene Track ein Tempo-Signal? (steuert Kurve & Onboarding).
     private var hasSpeedTrack: Bool {
         project.trackSamples.contains { $0.speed != nil }
-    }
-
-    /// Overlay-Stil-Umschalter (Claude-Design-Presets). Ein Preset ist eine
-    /// **Vorlage**: hat der Nutzer schon angepasst, fragt der Wechsel nach, bevor
-    /// er Stil + Layout verwirft (Phase 8.4). Ohne Anpassungen wirkt er sofort.
-    @ViewBuilder
-    private var presetPicker: some View {
-        Picker("Overlay-Stil", selection: presetSelection) {
-            ForEach(HUDPreset.allCases) { Text($0.title).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .confirmationDialog(
-            "Vorlage „\(pendingPreset?.title ?? "")“ anwenden?",
-            isPresented: confirmPresetBinding,
-            titleVisibility: .visible
-        ) {
-            Button("Anwenden & zurücksetzen", role: .destructive) {
-                if let preset = pendingPreset { project.applyPreset(preset) }
-                pendingPreset = nil
-            }
-            Button("Abbrechen", role: .cancel) { pendingPreset = nil }
-        } message: {
-            Text("Deine Anpassungen (Farbe, Größe, Positionen, Sichtbarkeit) "
-                 + "werden auf die Vorlage zurückgesetzt.")
-        }
-    }
-
-    /// Picker-Binding mit Bestätigungs-Abzweig: bei vorhandenen Anpassungen wird
-    /// der Wechsel als `pendingPreset` zwischengeparkt (Dialog), sonst direkt
-    /// angewandt. Der `applyPreset`/`onChange`-Pfad re-seedet im Editiermodus.
-    private var presetSelection: Binding<HUDPreset> {
-        Binding(
-            get: { project.selectedPreset },
-            set: { newValue in
-                guard newValue != project.selectedPreset else { return }
-                if project.isCustomized {
-                    pendingPreset = newValue
-                } else {
-                    project.applyPreset(newValue)
-                }
-            }
-        )
-    }
-
-    private var confirmPresetBinding: Binding<Bool> {
-        Binding(
-            get: { pendingPreset != nil },
-            set: { if !$0 { pendingPreset = nil } }
-        )
     }
 
     /// Sync-Steuerung direkt am Preview (Phase 9.8): kompakte Auto-Zeile +
@@ -231,6 +207,8 @@ struct EditorView: View {
                 )
                 .font(.caption)
                 .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             autoSyncResultDetail
@@ -261,32 +239,82 @@ struct EditorView: View {
     @ViewBuilder
     private var autoSyncButton: some View {
         if project.canRunAutoSync {
-            if project.isAutoSyncing {
-                HStack(spacing: 10) {
-                    ProgressView(value: project.autoSyncProgress)
-                        .progressViewStyle(.linear)
-                        .frame(width: 90)
-                    Text("\(Int((project.autoSyncProgress * 100).rounded())) %")
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                    Button("Abbrechen") { autoSyncTask?.cancel() }
-                        .buttonStyle(.link)
-                }
-            } else {
-                HStack(spacing: 8) {
-                    if let level = project.detectedConfidenceLevel {
-                        autoSyncResultLabel(level: level)
+            Group {
+                switch project.autoSyncPhase {
+                case .analyzing(let fraction):
+                    HStack(spacing: 10) {
+                        ProgressView(value: fraction)
+                            .progressViewStyle(.linear)
+                            .frame(width: 90)
+                        Text("\(Int((fraction * 100).rounded())) %")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .foregroundStyle(.secondary)
+                        Button("Abbrechen") { autoSyncTask?.cancel() }
+                            .buttonStyle(.link)
                     }
-                    Button {
-                        autoSyncTask = Task { await project.autoDetectSync() }
-                    } label: {
-                        Label("Aus Bewegung", systemImage: "wand.and.stars")
+                    .transition(.opacity)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Auto-Sync – Frame-Analyse")
+                    .accessibilityValue("\(Int((fraction * 100).rounded())) Prozent")
+
+                case .computing:
+                    HStack(spacing: 10) {
+                        // **Gleiche** Balkenform wie die Analyse-Phase, nur ohne `value`
+                        // = indeterminiert (HIG: keinen Wechsel auf einen Kreis-Spinner).
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                            .frame(width: 90)
+                        Text("Versatz wird berechnet …")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Button("Abbrechen") { autoSyncTask?.cancel() }
+                            .buttonStyle(.link)
                     }
-                    .controlSize(.small)
-                    .help("Verfeinert den Sync uhren-unabhängig: vergleicht die Bewegung von Video (bzw. Kamera-IMU) und Telemetrie")
+                    .transition(.opacity)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Auto-Sync – Versatz berechnen")
+                    .accessibilityValue("läuft")
+
+                case .idle:
+                    HStack(spacing: 8) {
+                        if let level = project.detectedConfidenceLevel {
+                            autoSyncResultLabel(level: level)
+                        }
+                        Button {
+                            autoSyncTask = Task { await project.autoDetectSync() }
+                        } label: {
+                            Label("Aus Bewegung", systemImage: "wand.and.stars")
+                        }
+                        .controlSize(.small)
+                        .help("Verfeinert den Sync uhren-unabhängig: vergleicht die Bewegung von Video (bzw. Kamera-IMU) und Telemetrie")
+                    }
+                    .transition(.opacity)
                 }
             }
+            // Sanfter, unaufdringlicher Übergang (Balken füllt → läuft → Ergebnis-Badge).
+            .animation(.easeInOut(duration: 0.22), value: project.autoSyncPhase)
+            .onChange(of: project.autoSyncPhase) { old, new in
+                announceAutoSyncPhase(from: old, to: new)
+            }
+        }
+    }
+
+    /// Genau **eine** VoiceOver-Ansage je Phasenwechsel (nicht pro Tick) — sonst bliebe
+    /// der Übergang von 100 % Analyse zur Versatz-Rechnung für VoiceOver still, und
+    /// Tick-Ansagen würden den Nutzer überfluten.
+    private func announceAutoSyncPhase(from old: ProjectViewModel.AutoSyncPhase,
+                                       to new: ProjectViewModel.AutoSyncPhase) {
+        switch (old, new) {
+        case (.analyzing, .computing):
+            AccessibilityNotification.Announcement(
+                "Frame-Analyse abgeschlossen, Versatz wird berechnet").post()
+        case (.computing, .idle):
+            AccessibilityNotification.Announcement("Auto-Sync abgeschlossen").post()
+        default:
+            break
         }
     }
 
@@ -367,35 +395,48 @@ struct EditorView: View {
             .foregroundStyle(confidenceColor(level))
     }
 
-    /// Ergebnis-Detailzeile unter dem Button: bei niedriger Konfidenz die
-    /// ehrliche Warnung + „Trotzdem übernehmen", sonst eine knappe Bestätigung.
+    /// Ergebnis-Detailzeile unter dem Button. Drei Fälle, keiner mehr eine
+    /// Sackgasse (Phase 9.7b-Lücke geschlossen):
+    /// - **Mehrstimmen-Lock & übernommen** → knappe grüne Bestätigung.
+    /// - **Vorschlag liegt vor, ist aber nicht angewandt** (jede Konfidenz unter
+    ///   „hoch") → ehrliche Begründung *warum* + Vorschlagswert + „Übernehmen".
+    ///   Übernehmen wirkt sofort aufs Overlay und ist über „Zurücksetzen" reversibel,
+    ///   also zugleich die Vorschau.
+    /// - **Vorschlag = aktueller Versatz** (z. B. Bewegung konnte den Zeitstempel
+    ///   nicht verfeinern) → nur die Begründung, kein Button (nichts zu übernehmen).
     @ViewBuilder
     private var autoSyncResultDetail: some View {
         if let level = project.detectedConfidenceLevel,
            let detected = project.detectedOffset,
            !project.isAutoSyncing {
-            if level == .low {
-                VStack(alignment: .leading, spacing: 4) {
+            Group {
+                if project.detectedDecision == .locked, project.isDetectedApplied {
                     Label(
-                        "Auto-Sync unsicher (niedrige Konfidenz) — Vorschlag \(TelemetryFormat.signedSeconds(detected)) nicht übernommen. Bitte an der Kurve prüfen.",
-                        systemImage: "exclamationmark.triangle.fill"
+                        "Auto-Sync übernommen — Versatz \(TelemetryFormat.signedSeconds(detected)).",
+                        systemImage: "checkmark.circle.fill"
                     )
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    if !project.isDetectedApplied {
-                        Button("Trotzdem übernehmen", action: project.applyDetectedSync)
-                            .buttonStyle(.link)
-                            .font(.caption)
+                    .foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let reason = project.autoSyncLimitationReason {
+                            Label(reason, systemImage: level == .low
+                                  ? "exclamationmark.triangle.fill" : "info.circle")
+                                .foregroundStyle(level == .low ? .orange : .secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !project.isDetectedApplied {
+                            HStack(spacing: 8) {
+                                Text("Vorschlag: Versatz \(TelemetryFormat.signedSeconds(detected))")
+                                    .foregroundStyle(.secondary)
+                                Button("Übernehmen", action: project.applyDetectedSync)
+                                    .buttonStyle(.link)
+                            }
+                        }
                     }
                 }
-            } else if project.isDetectedApplied {
-                Label(
-                    "Auto-Sync übernommen — Versatz \(TelemetryFormat.signedSeconds(detected)).",
-                    systemImage: "checkmark.circle.fill"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
             }
+            .font(.caption)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -591,9 +632,36 @@ private struct OverlayInspector: View {
     @Binding var isEditingLayout: Bool
     @Binding var selectedModule: OverlayModule?
     let isPortrait: Bool
+    /// Preset, dessen Anwendung noch bestätigt werden muss (verwirft Anpassungen).
+    @State private var pendingPreset: HUDPreset?
 
     var body: some View {
         Form {
+            // Phase 9.8-Folgefix: Die Preset-Vorlage ist der erste Schritt der
+            // Overlay-Anpassung und gehört daher an den Kopf des Stil-Inspectors —
+            // statt unter das Video, wo der lange Segmented-Picker die Bedienspalte
+            // füllte. Als Form-Dropdown (kein `.segmented`) passt er in die schmale
+            // Inspector-Breite.
+            Section("Vorlage") {
+                Picker("Overlay-Design", selection: presetSelection) {
+                    ForEach(HUDPreset.allCases) { Text($0.title).tag($0) }
+                }
+                .confirmationDialog(
+                    "Vorlage „\(pendingPreset?.title ?? "")“ anwenden?",
+                    isPresented: confirmPresetBinding,
+                    titleVisibility: .visible
+                ) {
+                    Button("Anwenden & zurücksetzen", role: .destructive) {
+                        if let preset = pendingPreset { project.applyPreset(preset) }
+                        pendingPreset = nil
+                    }
+                    Button("Abbrechen", role: .cancel) { pendingPreset = nil }
+                } message: {
+                    Text("Deine Anpassungen (Farbe, Größe, Positionen, Sichtbarkeit) "
+                         + "werden auf die Vorlage zurückgesetzt.")
+                }
+            }
+
             Section("Stil") {
                 ColorPicker("Akzentfarbe", selection: accentBinding, supportsOpacity: false)
 
@@ -783,6 +851,30 @@ private struct OverlayInspector: View {
         Binding(
             get: { project.moduleScale(module, isPortrait: isPortrait) },
             set: { project.setModuleScale(module, $0, isPortrait: isPortrait) }
+        )
+    }
+
+    /// Preset-Binding mit Bestätigungs-Abzweig: bei vorhandenen Anpassungen wird
+    /// der Wechsel als `pendingPreset` zwischengeparkt (Dialog), sonst direkt
+    /// angewandt. Der `applyPreset`/`onChange`-Pfad re-seedet im Editiermodus.
+    private var presetSelection: Binding<HUDPreset> {
+        Binding(
+            get: { project.selectedPreset },
+            set: { newValue in
+                guard newValue != project.selectedPreset else { return }
+                if project.isCustomized {
+                    pendingPreset = newValue
+                } else {
+                    project.applyPreset(newValue)
+                }
+            }
+        )
+    }
+
+    private var confirmPresetBinding: Binding<Bool> {
+        Binding(
+            get: { pendingPreset != nil },
+            set: { if !$0 { pendingPreset = nil } }
         )
     }
 

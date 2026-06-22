@@ -26,6 +26,18 @@ final class ExportController {
 
     var isExporting: Bool { if case .exporting = status { return true }; return false }
 
+    /// Quelle, deren Defaults bereits übernommen wurden — verhindert, dass eine
+    /// Wahl des Nutzers bei jedem Erscheinen der Export-Ansicht überschrieben wird.
+    @ObservationIgnored private var configuredSourceURL: URL?
+
+    /// Übernimmt Codec/Bitrate-Defaults aus dem geladenen Video — einmal je Quelle.
+    /// Bei Videowechsel werden die Defaults neu gesetzt.
+    func configureDefaults(from video: LoadedVideo) {
+        guard configuredSourceURL != video.url, !isExporting else { return }
+        configuredSourceURL = video.url
+        settings.applySourceDefaults(dataRate: video.estimatedDataRate, codecType: video.codecType)
+    }
+
     /// Schlägt einen Standard-Dateinamen aus dem Quellvideo vor.
     func suggestedFileName(for sourceURL: URL) -> String {
         let base = sourceURL.deletingPathExtension().lastPathComponent

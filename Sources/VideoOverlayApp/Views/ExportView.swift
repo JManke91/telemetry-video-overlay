@@ -21,6 +21,12 @@ struct ExportView: View {
             }
         }
         .navigationTitle("Export")
+        .onAppear {
+            if let video = project.video { controller.configureDefaults(from: video) }
+        }
+        .onChange(of: project.video?.url) {
+            if let video = project.video { controller.configureDefaults(from: video) }
+        }
     }
 
     private var form: some View {
@@ -43,7 +49,16 @@ struct ExportView: View {
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                         }
-                        Slider(value: $controller.settings.bitrateMbps, in: 5...120, step: 5)
+                        Slider(
+                            value: $controller.settings.bitrateMbps,
+                            in: controller.settings.minBitrateMbps...controller.settings.maxBitrateMbps,
+                            step: 1
+                        )
+                        if controller.settings.sourceBitrateMbps > 0 {
+                            Text("Max. \(Int(controller.settings.maxBitrateMbps)) Mbit/s — Originalrate (\(Int(controller.settings.sourceBitrateMbps.rounded())) Mbit/s) +15 % Reserve gegen den Re-Encode-Verlust. Mehr bringt keine zusätzliche Qualität.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 } else {
                     Text("ProRes ist qualitätsbasiert (keine Bitrate) — Schnitt-/Grading-Intermediate, große Dateien.")

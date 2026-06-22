@@ -623,9 +623,11 @@ struct ZoneGauge: View {
 }
 
 /// Das Leistungs-Cluster des Sport-Dynamic-Presets: Herzfrequenz / Power /
-/// Trittfrequenz als zonen-codierte Mini-Tachos (Wert ↔ Workout-Maximum). Es
-/// erscheinen nur Werte, die der Track führt UND der Nutzer aktiv gelassen hat
-/// — sind alle weg, entfällt (über `hasVisibleContent`) das ganze Panel.
+/// Trittfrequenz als zonen-codierte Mini-Tachos (Wert ↔ Workout-Maximum),
+/// **vertikal gestapelt** (gleichbreite Gauges → die Kanten fluchten; passt als
+/// schmale Spalte sauber in die untere rechte Ecke). Es erscheinen nur Werte,
+/// die der Track führt UND der Nutzer aktiv gelassen hat — sind alle weg,
+/// entfällt (über `hasVisibleContent`) das ganze Panel.
 struct PerformanceZoneGauges: View {
     let track: [TelemetrySample]
     let sample: TelemetrySample
@@ -635,7 +637,7 @@ struct PerformanceZoneGauges: View {
     var diameter: CGFloat = 80
 
     var body: some View {
-        HStack(spacing: 16 * scale) {
+        VStack(spacing: 12 * scale) {
             if availability.heartRate && visibleMetrics.contains(.heartRate) {
                 ZoneGauge(icon: "heart.fill", value: sample.heartRate, max: track.maxHeartRate,
                           unit: "bpm", scale: scale, diameter: diameter)

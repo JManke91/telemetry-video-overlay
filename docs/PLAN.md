@@ -10,6 +10,154 @@ Daten-Overlay → Export.
 
 ## Aktueller Stand / Nächster Schritt
 
+- **Stand (2026-06-22, „Aus Bewegung" zweiphasiger Ladezustand — Lücke nach 100 %
+  überbrückt):** Der determinierte Balken erreichte am Ende der Frame-Analyse 100 %, danach
+  lief aber noch die (jetzt off-main) Kreuzkorrelation/Fusion einige Sekunden **unsichtbar**
+  → der Nutzer hielt es für fertig. **Fix (recherchiert via api-research-specialist, Apple
+  HIG „Progress indicators"):** Statt `isAutoSyncing: Bool` + `autoSyncProgress: Double` jetzt
+  ein Phasen-Enum `AutoSyncPhase{ idle / analyzing(Double) / computing }` (keine illegalen
+  Zustände; `isAutoSyncing` = computed `!= .idle`). Die UI zeigt in `analyzing` den
+  determinierten Balken + % + Abbrechen, in `computing` **denselben** linearen Balken
+  *indeterminiert* + „Versatz wird berechnet …" (HIG: **kein** Form-Wechsel Balken→Kreis-
+  Spinner!) + Abbrechen, in `idle` das Ergebnis-Badge + Button. Übergänge: `.animation(.ease
+  InOut 0.22, value: phase)` + `.transition(.opacity)` + `.contentTransition(.numericText())`
+  für die %-Ziffern. Progress-Callback setzt jetzt phasen-bewusst monoton (`case .analyzing`-
+  Guard) → keine späte Meldung überschreibt `computing`. VoiceOver: genau **eine** Ansage je
+  Phasenkante (`analyzing→computing`, `computing→idle`) via `AccessibilityNotification.
+  Announcement`, nicht pro Tick. Build grün; Sicht-/VoiceOver-Test ausstehend.
+
+- **Stand (2026-06-22, „Aus Bewegung"-UI-Freeze bei 100 % behoben — schwere Schätzer
+  off-main):** Die Frame-Analyse (`VideoMotionAnalyzer.analyze`) lief korrekt off-main
+  (Fortschritt live), aber **danach** liefen `StopGoEventAligner.estimate` und v. a. die
+  Mehrfenster-Kreuzkorrelation `AutoSyncCoordinator.estimate` synchron auf dem MainActor
+  (ganze `ProjectViewModel` ist `@MainActor`) → Beachball-Freeze von ein paar Sekunden bei
+  100 % (Kreuzkorrelation gegen den **vollen** mehrstündigen Track, ±maxLag-Fenster). **Fix
+  (recherchiert via api-research-specialist, SE-0338/SE-0461):** die beiden reinen Core-
+  Schätzer laufen jetzt in `await Task.detached(priority:.userInitiated){…}.value` —
+  versions-stabil auf dem Cooperative-Pool (ein bloßer `nonisolated async`-Helfer liefe
+  unter Swift 6.2/SE-0461 wieder auf dem Caller-Actor → No-op). Alle Eingaben sind
+  `Sendable`-Wertetypen (`TelemetryTrack`/`MotionSignal`/`*.Estimate`/`Window`) → sauberer
+  Capture. Da die Mathe-Schleifen keine internen Cancellation-Checks haben, zwei billige
+  `Task.isCancelled`-Boundaries (vor dem Block + vor dem Anwenden) statt Mitten-Abbruch.
+  Nebenbei: der Progress-Callback (`Task{@MainActor}` pro Prozent) bekam einen **monotonen
+  Guard** gegen Balken-Rückspringen (MainActor-Tasks ohne Reihenfolge-Garantie). Build grün;
+  Sicht-Test (kein Freeze mehr) ausstehend.
+
+- **Stand (2026-06-22, Preset-Picker in den Overlay-Inspector verlagert — HIG-Folgefix):**
+  Der lange Segmented-Preset-Picker (Clean Minimal / Sport Dynamic / Data Dense / Action
+  Cam Classic) saß unter dem Video in der Bedienspalte und erzeugte Überlauf-Druck. Da die
+  Preset-**Vorlage** der erste Schritt der Overlay-Anpassung ist, gehört sie an den Kopf des
+  bestehenden Stil-`.inspector` (Pinsel-Toolbar). **Umsetzung:** neue `Section("Vorlage")`
+  ganz oben in `OverlayInspector` mit Form-Dropdown-`Picker` (kein `.segmented` → passt in die
+  schmale Inspector-Breite); `pendingPreset`-State + `presetSelection`/`confirmPresetBinding`
+  + Bestätigungsdialog von `EditorView` nach `OverlayInspector` umgezogen; aus der Bedienspalte
+  entfernt. Bewusste Entscheidung (vorher abgewogen): **Sync-Steuerung bleibt** bei der Timeline-
+  Kurve (aktiver Abgleich-Workflow, kein Stil-Detail) — nur der Preset-Picker wandert. Tradeoff:
+  Preset-Wechsel braucht jetzt den geöffneten Inspector (ein Klick mehr), dafür ist die Bedien-
+  spalte aufgeräumt und ohne Überlauf-Druck. Build grün; Sicht-Test im Inspector ausstehend.
+
+- **Stand (2026-06-22, Editor-Layout strukturell auf Scroll umgestellt — Inhalt wird
+  nie mehr abgeschnitten):** Die vorherigen Breiten-Workarounds (`maxWidth: 460`-Cap)
+  kurierten nur Symptome; bei kleinem Fenster schnitt das `maxHeight:.infinity`-Video die
+  Sync-Steuerung unten ab (kein Scroll-Fallback). **Holistischer Fix (best-practice,
+  recherchiert via api-research-specialist):** `previewStack` ist jetzt
+  `GeometryReader { ScrollView(.vertical) { VStack{ Video; controlsColumn }
+  .frame(maxWidth:.infinity).padding(20).frame(minHeight: proxy.height, alignment:.top) }
+  .scrollBounceBehavior(.basedOnSize) }`. Drei tragende Punkte: (1) **`maxWidth:.infinity`
+  am Inhalt** (nicht der ScrollView!) behebt den `NSHostingView`-Breiten-Leak — ein
+  vertikaler ScrollView wird so breit wie sein Inhalt und reicht den Leak sonst durch;
+  (2) **`padding` *innerhalb* des `minHeight`-Frames**, sonst scrollt der Inhalt immer um
+  den Padding-Betrag; (3) **Video begrenzt** `minHeight 240 / idealHeight 480 /
+  maxHeight 760` statt `maxHeight:.infinity` (Hochkant-Clip bläht sonst auf). Folgen:
+  `maxWidth:460`-Band-aid entfernt; `hasCoverageWarning`- und „kein Telemetrie-Track"-
+  Label bekamen `.fixedSize(.vertical)+maxWidth:.infinity` (latente Leaks geschlossen).
+  **Noch zu verifizieren:** Sicht-Test im geladenen Editor (CLI kann den Zustand nicht
+  ansteuern). Optionaler HIG-Folgeschritt: verbose Sync-Status + Preset-Picker in den
+  Trailing-`.inspector` verlagern (Überlauf-Druck strukturell statt per Scroll lösen).
+
+- **Stand (2026-06-22, „Aus Bewegung"-Sackgasse im Manuell-Modus geschlossen):** Bei
+  `.manual`-Beschluss der Fusion (kein Mehrstimmen-Lock) zeigte die UI nur das
+  Konfidenz-Badge („mittlere Konfidenz") — der in `detectedOffset` bereits vorhandene
+  Vorschlag war **unerreichbar**: kein angezeigter Wert, kein „Übernehmen" (nur der
+  `.low`-Fall hatte „Trotzdem übernehmen"). Der `.medium`-Vorschlag fiel durch die
+  Lücke (`if .low … else if isDetectedApplied …`, kein Zweig für „medium, nicht
+  angewandt"). **Fix (App-Schicht):** `ProjectViewModel` hält jetzt `detectedDecision`,
+  `motionEstimate` und `analyzedMotionDuration`; neue `autoSyncLimitationReason`
+  begründet *ehrlich*, warum nicht gelockt wurde — Fall 1 **Quellen-Widerspruch**
+  (Bewegung hat stabilen, aber vom Zeitstempel abweichenden Lock → Vorschlag prüfen)
+  vs. Fall 2 **zu wenig Tempo-Varianz** (nahezu konstante Geschwindigkeit; Cliplänge
+  nur sekundär — < 20 s verhindert zusätzlich den Mehrfenster-Konsens). `autoSync
+  ResultDetail` (EditorView) zeigt nun für **jeden** unangewandten Vorschlag Begründung
+  + Wert + „Übernehmen" (sofort wirksam, via „Zurücksetzen" reversibel = zugleich
+  Vorschau); Grün-Bestätigung nur noch beim echten `.locked`. Core unverändert.
+  **Layout-Falle (recherchiert via api-research-specialist):** Die mehrzeilige
+  Begründung meldete ihre volle Einzeilen-**Ideal-Breite** über `NSHostingView` an den
+  NavigationSplitView-Detail-Host (dessen `sizingOptions` proben min/intrinsic/max),
+  worauf dessen min/max-Logik das Höhen-Layout kippte (das `maxHeight:.infinity`-Video
+  griff die ganze Höhe, Controls aus dem Bild). `.fixedSize(.vertical)` behebt nur die
+  Höhe, **nicht** die Breite. Fix = harte Breitenkappung `.frame(maxWidth: 460)` auf der
+  Detailzeile → deckelt alle Größen-Proben, kein content-getriebener Breiten-Leak. (Der
+  alte `.low`-Zweig trug denselben latenten Bug, war nur nie sichtbar.) **Latent gleich
+  gefährdet, noch ungekappt:** `hasCoverageWarning`- und „kein Telemetrie-Track"-Label.
+- **Stand (2026-06-21, Export-Bitrate quell-bewusst — Default & Maximum = Original):**
+  Die Export-Bitrate war fix auf **40 Mbit/s** vorbelegt und ließ sich frei bis
+  **120 Mbit/s** hochziehen — auch über die Datenrate des Originals hinaus, was bei
+  einem Re-Encode keine Qualität dazugewinnt (nur Kompressionsartefakte größer
+  encodiert). **Neu:** beim Import liest `VideoImporter` die **`estimatedDataRate`**
+  und den **Quell-Codec** (FourCC der ersten `CMFormatDescription`) der Videospur in
+  `LoadedVideo` (`estimatedDataRate`, `codecType`). `ExportSettings` mappt den FourCC
+  via neuem `Codec(codecType:)` auf den Export-Codec und setzt über
+  `applySourceDefaults(dataRate:codecType:)` **Default-Codec = Quell-Codec** sowie
+  **Default- und Maximal-Bitrate = Quell-Datenrate** (`maxBitrateMbps`/`averageBitRate`
+  deckeln hart). `ExportController.configureDefaults(from:)` übernimmt das **einmal je
+  Quelle** (kein Überschreiben der Nutzerwahl; Neusetzen bei Videowechsel),
+  getriggert in `ExportView` via `onAppear`/`onChange(of: project.video?.url)`. Der
+  Bitrate-Slider läuft `1…(Quellrate + Headroom)` (Schritt 1) mit Hinweiszeile.
+  **Generations-Headroom (recherchiert):** Ein Re-Encode bei *gleicher* Bitrate
+  kostet ~0,5 dB PSNR; „praktisch unsichtbar" liegt bei +10–20 %, ITU-R BT.1872
+  rechnet ~+18 %/Encode-Zyklus. Darum schlägt `ExportSettings.generationalHeadroom`
+  **+15 %** auf die Quellrate auf — Default **und** Maximum = `Quellrate × 1,15`
+  (gerundet), damit der Export die Qualität des Originals **hält** statt minimal
+  darunter zu landen. **Fallback** bei unbekannter Quellrate (ProRes-Quelle, nicht
+  lesbar): bisheriges Verhalten (Default 40, Max 120). Reine App-Edits
+  (`ExportSettings`/`VideoImporter`/`ExportController`/`ExportView`), `swift build`
+  grün. **Offen:** Sicht-Abnahme im App-Lauf.
+- **Stand (2026-06-21, Leistungs-Spalte vertikal + kantenbündig):** Das
+  Sport-Dynamic-Leistungs-Cluster (`PerformanceZoneGauges`) ist von horizontal auf
+  **vertikal gestapelte** Zonen-Tachos umgestellt (Nutzer-Entscheid: Ring-Tachos
+  beibehalten, nicht zu Zahlen-Zeilen umbauen) und im Default-Layout von
+  unter-mittig (über dem Höhenprofil) nach **unten rechts** verschoben — gleich
+  breite Gauges ⇒ die Kanten fluchten. Für **Kantenharmonie** sitzt die Spalte
+  jetzt bündig: rechte Kante am Rand-Inset (wie Distanz/Zeit oben rechts),
+  Unterkante auf der gemeinsamen unteren Kante (wie Tempo unten links / Höhenprofil
+  unten mittig). Dafür ist die Spaltenhöhe **tacho-zahl-bewusst**:
+  `defaultModules(…, performanceGaugeCount:)` + `performanceColumnHeight(…)`
+  rechnen mit der echten Zahl sichtbarer Werte (Track führt + Nutzer aktiv), damit
+  die Unterkante auch bei nur 2 Werten (z. B. ohne Power) bündig bleibt. Zähler
+  kommt im Render-Pfad aus `availability`+`customization`, im VM aus
+  `trackSamples`+`customization` (`performanceGaugeCount`). Höhenprofil-Höhen-
+  Schätzung (Hochformat) auf den Ist-Wert korrigiert. `swift build` grün.
+  **Offen:** Sicht-Abnahme im App-Lauf.
+- **Stand (2026-06-21, größen-bewusstes Default-Layout — Überlappungen behoben):**
+  Die Default-Positionen der Overlay-Module waren hart codierte Eck-Koordinaten,
+  die die **Modul-Maße ignorierten** → Module überlappten (z. B. Leistungs-Tachos
+  über dem Höhenprofil im Hochformat) und ein nicht in der Vorlage geführtes Modul
+  (z. B. „Zeit" im Sport-Dynamic) landete beim Einblenden mittig auf dem Motiv.
+  **Neu:** ein größen-bewusster **Layout-Solver** in `HUDPresets.swift`
+  (`defaultModules(frame:scale:)`): kennt das gerenderte Maß jedes Moduls
+  (`moduleDesignSize`), packt es bündig (Sicherheitsrand ~3,5 %) an einen
+  **Bildschirm-Anker** (`LayoutAnchor`/`LayoutSlot`) und stapelt mehrere Module
+  pro Anker garantiert überlappungsfrei. Anker-Zuordnung nach gängigen Action-Cam-
+  Konventionen (recherchiert: GoPro/Garmin/RaceRender): **Karte oben links,
+  Distanz/Zeit oben rechts, Tempo (Held) unten links, Leistung unten rechts,
+  Höhenprofil als breiter Streifen unten mittig — Zentrum bleibt frei**. Hochformat:
+  Leistung stapelt sich unter-mittig über dem Höhenprofil (vertikaler Platz). Alle
+  7 Module bekommen einen Anker (auch versteckte → sinnvoller Platz beim Einblenden,
+  kein `0.5/0.5`-Fallback mehr). Positionen sind maßstabsunabhängig (Preview ↔
+  Export ↔ Seed identisch); `ProjectViewModel.layoutContext` leitet Fläche aus der
+  Video-`displaySize` ab. Gespeicherte `.voproj`-Layouts bleiben unberührt
+  (nur Defaults geändert). `swift build` grün. **Offen:** Sicht-Abnahme im App-Lauf
+  (Defaults pro Preset/Orientierung); ggf. `moduleDesignSize`-Schätzwerte feinjustieren.
 - **Stand (2026-06-21, Design-Update „Sport Dynamic" aus Claude Design):** Das
   Sport-Dynamic-Preset auf die neue Design-Referenz (Projekt „Telemetry HUD
   Preview", Datei `Telemetry HUD Preview.dc.html`) gebracht. **Headline-Änderung:**
