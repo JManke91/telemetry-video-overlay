@@ -10,6 +10,27 @@ Daten-Overlay → Export.
 
 ## Aktueller Stand / Nächster Schritt
 
+- **Stand (2026-06-22, Sync-Panel UX-Neuordnung — Status/Aktion/Ergebnis
+  zusammengeführt + Kurven-Herkunft benannt):** Das Sync-Panel unter dem Preview war
+  zerstreut: der Verfeinerungs-Button „Aus Bewegung" stand rechts, **getrennt** von der
+  Statuszeile, die er verfeinert; sein Ergebnis (Divergenz-Warnung + „Vorschlag: Versatz
+  …" + „Übernehmen") landete zwei Abschnitte tiefer unter „Feinabgleich"; und die orange
+  GPS-Tempo-Kurve hatte **keinen Titel/keine Herkunft** → wurde für das im Video gemessene
+  Tempo gehalten. **Fix (Konzept recherchiert via api-research-specialist, Apple HIG
+  „Boxes"/„Charting data"/„Buttons"/„Offering help"):** `syncControls` neu in zwei
+  Workflow-Blöcke gegliedert — (1) **Automatischer Abgleich**: Statuszeile „Grundlage:
+  Zeitstempel/GPS-Zeit" + Konfidenz-Badge, *direkt darunter* die Bewegungs-Verfeinerung
+  (`motionRefinement`/`motionIdle`) **mitsamt** ihrem Ergebnis (`autoSyncResultDetail` jetzt
+  co-loziert); (2) **Feinabgleich von Hand** (`manualSyncSection`). Button „Aus Bewegung"
+  → **„Per Bewegung verfeinern"** (Verb + Ergebnis statt Quellen-Phrase), Erklärung als
+  umbrechende Caption + `.help()`. Progress-Zeilen (analyzing/computing) in
+  `motionProgressRow(...)` dedupliziert. In `SyncTimelineView` neuer `curveHeader` **über**
+  der Kurve: „Tempo aus der Telemetriedatei (GPS)" + `.help()` (Herkunft, weiße Linie =
+  aktuelles Bild, Skala rechts = y-Achse). `SyncCoachCard` benennt jetzt ebenfalls die
+  Kurvenherkunft + neuen Button-Namen. Layout-Constraint gewahrt: alle Prosa mehrzeilig
+  (`fixedSize(h:false,v:true)`), keine langen Einzeiler. `swift build VideoOverlayApp`
+  grün; Sicht-Test am echten Clip ausstehend.
+
 - **Stand (2026-06-22, „Aus Bewegung" zweiphasiger Ladezustand — Lücke nach 100 %
   überbrückt):** Der determinierte Balken erreichte am Ende der Frame-Analyse 100 %, danach
   lief aber noch die (jetzt off-main) Kreuzkorrelation/Fusion einige Sekunden **unsichtbar**

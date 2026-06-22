@@ -186,19 +186,32 @@ struct EditorView: View {
         project.trackSamples.contains { $0.speed != nil }
     }
 
-    /// Sync-Steuerung direkt am Preview (Phase 9.8): kompakte Auto-Zeile +
-    /// Klartext-Feinabgleich. Der Offset wirkt sofort aufs Overlay.
+    /// Sync-Steuerung direkt am Preview. Aufbau folgt dem Arbeitsablauf und hält
+    /// jede Aktion bei ihrem Status **und** ihrem Ergebnis zusammen (Phase 9.9):
+    /// 1. **Automatischer Abgleich** — Grundlage (Zeitstempel/GPS-Zeit) + Konfidenz,
+    ///    direkt darunter die Bewegungs-Verfeinerung *mitsamt* ihrem Ergebnis.
+    /// 2. **Feinabgleich von Hand** — Klartext-Offset + Nudge-Buttons.
+    /// Der Offset wirkt sofort aufs Overlay.
     @ViewBuilder
     private var syncControls: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Sync")
-                .font(.callout.weight(.semibold))
+        VStack(alignment: .leading, spacing: 14) {
+            // Kurze, mehrzeilige Überschrift (lange einzeilige Texte brechen das
+            // Höhen-Layout über den NavigationSplitView-Detail-Host — vgl. SyncTimelineView).
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Sync")
+                    .font(.callout.weight(.semibold))
+                Text("Telemetrie zeitlich aufs Video legen.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
-            autoSyncRow
+            automaticSyncSection
 
             Divider()
 
-            fineAdjustRow
+            manualSyncSection
 
             if project.hasCoverageWarning {
                 Label(
@@ -210,96 +223,132 @@ struct EditorView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-
-            autoSyncResultDetail
         }
     }
 
-    /// Auto-Sync-Zeile: Basis („Ausgerichtet via …") links, die uhren-unabhängige
-    /// Bewegungs-Verfeinerung (Button/Fortschritt/Konfidenz) rechts.
+    /// **Automatischer Abgleich.** Statuszeile (Grundlage + Konfidenz-Badge der
+    /// letzten Bewegungsanalyse) und direkt darunter die Verfeinerung selbst —
+    /// Button, Erklärung und Ergebnis bilden eine zusammenhängende Einheit, statt
+    /// das Ergebnis weit unten unter den Feinabgleich zu verbannen.
     @ViewBuilder
-    private var autoSyncRow: some View {
-        HStack(spacing: 8) {
+    private var automaticSyncSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
             if project.canAutoSync {
-                Image(systemName: project.syncBaseIsEmbeddedUTC ? "location.fill" : "clock")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("Ausgerichtet via \(project.syncBaseIsEmbeddedUTC ? "GPS-Zeit (Kamera)" : "Zeitstempel")")
-                    .font(.callout)
-            }
-            Spacer()
-            autoSyncButton
-        }
-    }
-
-    /// Datenbasierte Verfeinerung (Tier 2): analysiert die Videobewegung
-    /// uhren-unabhängig gegen die Telemetrie. Bei ausreichender Konfidenz snappt
-    /// der Offset automatisch; bei niedriger Konfidenz warnt `autoSyncResultDetail`
-    /// ehrlich (kein blinder Lock).
-    @ViewBuilder
-    private var autoSyncButton: some View {
-        if project.canRunAutoSync {
-            Group {
-                switch project.autoSyncPhase {
-                case .analyzing(let fraction):
-                    HStack(spacing: 10) {
-                        ProgressView(value: fraction)
-                            .progressViewStyle(.linear)
-                            .frame(width: 90)
-                        Text("\(Int((fraction * 100).rounded())) %")
-                            .font(.caption)
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                            .foregroundStyle(.secondary)
-                        Button("Abbrechen") { autoSyncTask?.cancel() }
-                            .buttonStyle(.link)
-                    }
-                    .transition(.opacity)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Auto-Sync – Frame-Analyse")
-                    .accessibilityValue("\(Int((fraction * 100).rounded())) Prozent")
-
-                case .computing:
-                    HStack(spacing: 10) {
-                        // **Gleiche** Balkenform wie die Analyse-Phase, nur ohne `value`
-                        // = indeterminiert (HIG: keinen Wechsel auf einen Kreis-Spinner).
-                        ProgressView()
-                            .progressViewStyle(.linear)
-                            .frame(width: 90)
-                        Text("Versatz wird berechnet …")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Button("Abbrechen") { autoSyncTask?.cancel() }
-                            .buttonStyle(.link)
-                    }
-                    .transition(.opacity)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Auto-Sync – Versatz berechnen")
-                    .accessibilityValue("läuft")
-
-                case .idle:
-                    HStack(spacing: 8) {
-                        if let level = project.detectedConfidenceLevel {
-                            autoSyncResultLabel(level: level)
-                        }
-                        Button {
-                            autoSyncTask = Task { await project.autoDetectSync() }
-                        } label: {
-                            Label("Aus Bewegung", systemImage: "wand.and.stars")
-                        }
-                        .controlSize(.small)
-                        .help("Verfeinert den Sync uhren-unabhängig: vergleicht die Bewegung von Video (bzw. Kamera-IMU) und Telemetrie")
-                    }
-                    .transition(.opacity)
+                HStack(spacing: 8) {
+                    Image(systemName: project.syncBaseIsEmbeddedUTC ? "location.fill" : "clock")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("Grundlage: \(project.syncBaseIsEmbeddedUTC ? "GPS-Zeit der Kamera" : "Aufnahme-Zeitstempel")")
+                        .font(.callout)
                 }
             }
-            // Sanfter, unaufdringlicher Übergang (Balken füllt → läuft → Ergebnis-Badge).
+
+            motionRefinement
+        }
+    }
+
+    /// Datenbasierte Verfeinerung (Tier 2): sucht per Bewegungs-Kreuzkorrelation
+    /// **rund um den Zeitstempel-Versatz** (Suchmitte = Prior, gefenstert) die beste
+    /// Video↔Telemetrie-Übereinstimmung — also eine Optimierung des bestehenden
+    /// Syncs, keine uhren-unabhängige Neubestimmung. Button, Erklärung und Ergebnis
+    /// sitzen als Block zusammen; bei ausreichender Konfidenz snappt der Offset
+    /// automatisch, bei niedriger warnt `autoSyncResultDetail` ehrlich (kein blinder Lock).
+    @ViewBuilder
+    private var motionRefinement: some View {
+        if project.canRunAutoSync {
+            VStack(alignment: .leading, spacing: 8) {
+                switch project.autoSyncPhase {
+                case .analyzing(let fraction):
+                    motionProgressRow(value: fraction,
+                                      text: "\(Int((fraction * 100).rounded())) %",
+                                      a11yLabel: "Auto-Sync – Frame-Analyse",
+                                      a11yValue: "\(Int((fraction * 100).rounded())) Prozent",
+                                      numeric: true)
+                case .computing:
+                    // **Gleiche** Balkenform wie die Analyse-Phase, nur ohne `value`
+                    // = indeterminiert (HIG: keinen Wechsel auf einen Kreis-Spinner).
+                    motionProgressRow(value: nil,
+                                      text: "Versatz wird berechnet …",
+                                      a11yLabel: "Auto-Sync – Versatz berechnen",
+                                      a11yValue: "läuft",
+                                      numeric: false)
+                case .idle:
+                    motionIdle
+                }
+            }
+            // Sanfter, unaufdringlicher Übergang (Balken füllt → läuft → Ergebnis).
             .animation(.easeInOut(duration: 0.22), value: project.autoSyncPhase)
             .onChange(of: project.autoSyncPhase) { old, new in
                 announceAutoSyncPhase(from: old, to: new)
             }
         }
+    }
+
+    /// Ruhezustand der Bewegungs-Verfeinerung: Aktions-Button (Verb, das das
+    /// Ergebnis benennt) + kurze Erklärung; nach einem Lauf das Ergebnis direkt
+    /// darunter (`autoSyncResultDetail`) statt weit entfernt.
+    @ViewBuilder
+    private var motionIdle: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Button {
+                    autoSyncTask = Task { await project.autoDetectSync() }
+                } label: {
+                    Label("Per Bewegung verfeinern", systemImage: "wand.and.stars")
+                }
+                .controlSize(.small)
+                .help("Sucht rund um den Zeitstempel-Versatz nach der besten "
+                      + "Übereinstimmung zwischen der Bewegung im Video (bzw. der "
+                      + "Kamera-IMU) und der Telemetrie (Kreuzkorrelation) und "
+                      + "korrigiert ihn entsprechend.")
+                // Konfidenz-Badge **direkt am Button**, nicht weit rechts am Rand.
+                if let level = project.detectedConfidenceLevel {
+                    autoSyncResultLabel(level: level)
+                }
+                Spacer(minLength: 0)
+            }
+
+            // Erklärung nur, solange noch kein Ergebnis vorliegt — danach trägt die
+            // Ergebniszeile die Aussage. Mehrzeilig (Layout-Constraint, s. o.).
+            if project.detectedConfidenceLevel == nil {
+                Text("Verfeinert den Zeitstempel-Sync: gleicht die Bewegung im Video "
+                     + "per Kreuzkorrelation mit der Telemetrie ab.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            autoSyncResultDetail
+        }
+    }
+
+    /// Gemeinsame Balken-Zeile für Analyse- und Rechenphase (gleiche Form, nur der
+    /// Determiniertheits-/Text-Unterschied) — vermeidet duplizierte HStacks.
+    private func motionProgressRow(value: Double?, text: String,
+                                   a11yLabel: String, a11yValue: String,
+                                   numeric: Bool) -> some View {
+        HStack(spacing: 10) {
+            Group {
+                if let value { ProgressView(value: value) } else { ProgressView() }
+            }
+            .progressViewStyle(.linear)
+            .frame(width: 90)
+
+            Text(text)
+                .font(.caption)
+                .monospacedDigit()
+                .contentTransition(numeric ? .numericText() : .identity)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            Button("Abbrechen") { autoSyncTask?.cancel() }
+                .buttonStyle(.link)
+        }
+        .transition(.opacity)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(a11yLabel)
+        .accessibilityValue(a11yValue)
     }
 
     /// Genau **eine** VoiceOver-Ansage je Phasenwechsel (nicht pro Tick) — sonst bliebe
@@ -318,15 +367,15 @@ struct EditorView: View {
         }
     }
 
-    /// Klartext-Feinabgleich (Phase 9.8): nennt das **bewegte Objekt + Richtung +
-    /// Frames** statt eines nackten Vorzeichens (vermeidet die klassische
-    /// Sync-Vorzeichen-Verwirrung). Die Nudge-Buttons spiegeln die Ziehrichtung der
-    /// Kurve: links = Telemetrie früher.
+    /// **Feinabgleich von Hand.** Klartext-Offset (nennt bewegtes Objekt + Richtung +
+    /// Frames statt eines nackten Vorzeichens — vermeidet die klassische Sync-
+    /// Vorzeichen-Verwirrung) + Nudge-Buttons, deren Richtung die Ziehrichtung der
+    /// Kurve spiegelt: links = Telemetrie früher.
     @ViewBuilder
-    private var fineAdjustRow: some View {
+    private var manualSyncSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Feinabgleich")
+                Text("Feinabgleich von Hand")
                 Spacer()
                 Text(offsetReadout)
                     .monospacedDigit()
@@ -393,6 +442,19 @@ struct EditorView: View {
         Label(confidenceTitle(level), systemImage: confidenceIcon(level))
             .font(.caption.weight(.medium))
             .foregroundStyle(confidenceColor(level))
+            .help("Wie sicher der Bewegungs-Abgleich ist: Video- und Telemetrie-"
+                  + "Bewegung wurden verglichen — je deutlicher und markanter sie "
+                  + "übereinstimmen (Bremsen, Kurven, Antritte), desto höher.")
+    }
+
+    /// Klartext, was die Konfidenz-Stufe für das Ergebnis bedeutet (führt die
+    /// Ergebniszeile an, damit das Badge nicht unkommentiert dasteht).
+    private func confidenceExplanation(_ level: VideoSync.ConfidenceLevel) -> String {
+        switch level {
+        case .high:   return "Bewegung passt klar zur Telemetrie."
+        case .medium: return "Bewegung passt plausibel, aber nicht eindeutig."
+        case .low:    return "Bewegung war zu uneindeutig für einen sicheren Abgleich."
+        }
     }
 
     /// Ergebnis-Detailzeile unter dem Button. Drei Fälle, keiner mehr eine
@@ -409,28 +471,34 @@ struct EditorView: View {
         if let level = project.detectedConfidenceLevel,
            let detected = project.detectedOffset,
            !project.isAutoSyncing {
-            Group {
+            VStack(alignment: .leading, spacing: 4) {
+                // Was die Konfidenz konkret bedeutet — direkt unter dem Badge, damit
+                // „mittlere/niedrige Konfidenz" nicht unerklärt bleibt.
+                Label(confidenceExplanation(level), systemImage: level == .low
+                      ? "exclamationmark.triangle.fill" : "info.circle")
+                    .foregroundStyle(level == .low ? .orange : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
                 if project.detectedDecision == .locked, project.isDetectedApplied {
                     Label(
-                        "Auto-Sync übernommen — Versatz \(TelemetryFormat.signedSeconds(detected)).",
+                        "Übernommen — Versatz \(TelemetryFormat.signedSeconds(detected)).",
                         systemImage: "checkmark.circle.fill"
                     )
                     .foregroundStyle(.secondary)
                 } else {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if let reason = project.autoSyncLimitationReason {
-                            Label(reason, systemImage: level == .low
-                                  ? "exclamationmark.triangle.fill" : "info.circle")
-                                .foregroundStyle(level == .low ? .orange : .secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if !project.isDetectedApplied {
-                            HStack(spacing: 8) {
-                                Text("Vorschlag: Versatz \(TelemetryFormat.signedSeconds(detected))")
-                                    .foregroundStyle(.secondary)
-                                Button("Übernehmen", action: project.applyDetectedSync)
-                                    .buttonStyle(.link)
-                            }
+                    // Spezifischer Grund (Divergenz / zu wenig Tempo-Varianz) ergänzt
+                    // die allgemeine Konfidenz-Erklärung um das *Warum* + Abhilfe.
+                    if let reason = project.autoSyncLimitationReason {
+                        Text(reason)
+                            .foregroundStyle(level == .low ? .orange : .secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !project.isDetectedApplied {
+                        HStack(spacing: 8) {
+                            Text("Vorschlag: Versatz \(TelemetryFormat.signedSeconds(detected))")
+                                .foregroundStyle(.secondary)
+                            Button("Übernehmen", action: project.applyDetectedSync)
+                                .buttonStyle(.link)
                         }
                     }
                 }
@@ -605,11 +673,11 @@ private struct SyncCoachCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Telemetrie zum Video ausrichten")
                     .font(.headline)
-                Text("Spule zu einem Stopp oder Antritt.")
+                Text("Die Kurve zeigt das GPS-Tempo der Datei.")
                     .foregroundStyle(.secondary)
-                Text("Zieh die Kurve unter die weiße Linie — sie rastet ein.")
+                Text("Zieh sie an einem Stopp unter die weiße Linie.")
                     .foregroundStyle(.secondary)
-                Text("Feinabgleich: die Sekunden-Buttons.")
+                Text("Unsicher? „Per Bewegung verfeinern“.")
                     .foregroundStyle(.secondary)
             }
             .font(.callout)

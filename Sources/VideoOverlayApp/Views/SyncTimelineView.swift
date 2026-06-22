@@ -35,6 +35,10 @@ struct SyncTimelineView: View {
     private let scrubHeight: CGFloat = 22
     private let laneGap: CGFloat = 4
     private let curveHeight: CGFloat = 72
+    /// Höhe der einzeiligen Kurven-Titelzeile + ihr Abstand zur Kurve. Fix, damit
+    /// die `GeometryReader`-Spuren eine **endliche** Gesamthöhe behalten (s. u.).
+    private let curveHeaderHeight: CGFloat = 15
+    private let curveHeaderGap: CGFloat = 3
     /// Snap-Fenster: nur einrasten, wenn die nächste Pause so nah am Abspielkopf liegt.
     private let snapWindow: TimeInterval = 2.5
 
@@ -43,7 +47,9 @@ struct SyncTimelineView: View {
     /// kam vom langen Caption-Text, **nicht** vom GeometryReader — daher hier wieder
     /// der direkte, sofort verfügbare Reader statt verzögerter Preference-Messung.)
     private var lanesHeight: CGFloat {
-        hasSpeed ? scrubHeight + laneGap + curveHeight : scrubHeight
+        hasSpeed
+            ? scrubHeight + laneGap + curveHeaderHeight + curveHeaderGap + curveHeight
+            : scrubHeight
     }
 
     var body: some View {
@@ -57,7 +63,12 @@ struct SyncTimelineView: View {
                     VStack(spacing: laneGap) {
                         scrubLane(width: w, duration: duration)
                         if hasSpeed {
-                            curveLane(width: w, duration: duration)
+                            // Titel **direkt** über der Kurve (nicht über dem
+                            // Scrubber) — sonst liest er sich als Slider-Label.
+                            VStack(alignment: .leading, spacing: curveHeaderGap) {
+                                curveHeader
+                                curveLane(width: w, duration: duration)
+                            }
                         }
                     }
                 }
@@ -309,6 +320,27 @@ struct SyncTimelineView: View {
     }
 
     // MARK: - Beschriftung / Onboarding
+
+    /// Titelzeile **über** der Kurve: benennt deren Herkunft, damit niemand das
+    /// GPS-Tempo der Telemetriedatei für die im Video gemessene Geschwindigkeit
+    /// hält. Bewusst kurz/einzeilig (lange Texte brechen das Layout, s. o.); das
+    /// Detail steckt im `.help()`. Der km/h-Bereich rechts in der Kurve ist die
+    /// y-Achse, die weiße Linie der aktuelle Frame.
+    private var curveHeader: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "speedometer")
+            Text("Tempo aus der Telemetriedatei (GPS)")
+            Spacer(minLength: 0)
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, minHeight: curveHeaderHeight, alignment: .leading)
+        .help("Die im GPX/FIT aufgezeichnete Geschwindigkeit — nicht aus dem Video "
+              + "gemessen. Richte ihre Merkmale (Stopps, Antritte) am Videobild aus. "
+              + "Der Wert an der weißen Linie ist das Tempo am aktuellen Bild, "
+              + "die Skala rechts (0 – … km/h) die y-Achse.")
+    }
 
     @ViewBuilder
     private var caption: some View {
