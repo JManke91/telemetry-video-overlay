@@ -5,7 +5,8 @@ import CoreGPX
 /// Parst eine GPX-Datei (z.B. StravaGPX) in einen `TelemetryTrack`.
 ///
 /// Gelesen werden lat/lon/ele/time pro Trackpoint sowie – falls vorhanden –
-/// Herzfrequenz und Trittfrequenz aus den `gpxtpx:TrackPointExtension`-Tags.
+/// Herzfrequenz, Trittfrequenz und Lufttemperatur (`atemp`) aus den
+/// `gpxtpx:TrackPointExtension`-Tags.
 /// Geschwindigkeit, Distanz und Steigung liefert GPX nicht und werden später
 /// in `TelemetryDerivation` abgeleitet.
 public struct GPXTelemetryParser {
@@ -48,7 +49,8 @@ public struct GPXTelemetryParser {
                     coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon),
                     altitude: point.elevation,
                     heartRate: ext["hr"],
-                    cadence: ext["cad"]
+                    cadence: ext["cad"],
+                    temperature: ext["atemp"]
                 )
             )
         }

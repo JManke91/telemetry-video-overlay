@@ -37,19 +37,27 @@ struct MetricAvailability {
     let power: Bool
     let cadence: Bool
     let coordinate: Bool
+    /// Führt der Track mindestens einen Temperatur-Messwert?
+    let temperature: Bool
+    /// Führt der Track mindestens einen Windgeschwindigkeits-Messwert?
+    let wind: Bool
 
     init(track: [TelemetrySample]) {
-        speed     = track.contains { $0.speed != nil }
-        distance  = track.contains { $0.distance != nil }
-        altitude  = track.contains { $0.altitude != nil }
-        grade     = track.contains { $0.grade != nil }
-        heartRate = track.contains { $0.heartRate != nil }
-        power     = track.contains { $0.power != nil }
-        cadence   = track.contains { $0.cadence != nil }
-        coordinate = track.contains { $0.coordinate != nil }
+        speed       = track.contains { $0.speed != nil }
+        distance    = track.contains { $0.distance != nil }
+        altitude    = track.contains { $0.altitude != nil }
+        grade       = track.contains { $0.grade != nil }
+        heartRate   = track.contains { $0.heartRate != nil }
+        power       = track.contains { $0.power != nil }
+        cadence     = track.contains { $0.cadence != nil }
+        coordinate  = track.contains { $0.coordinate != nil }
+        temperature = track.contains { $0.temperature != nil }
+        wind        = track.contains { $0.windSpeed != nil }
     }
 
     var hasAnyPerformance: Bool { heartRate || power || cadence }
+    /// Führt der Track mindestens eine Wetter-Größe (Temperatur oder Wind)?
+    var hasAnyWeather: Bool { temperature || wind }
 }
 
 // MARK: - Metric cell (label + value + unit)
@@ -962,3 +970,177 @@ private struct CompassPointer: Shape {
         return p
     }
 }
+
+// MARK: - Wetter / Wind
+
+// Phase: Wetter-Overlay.
+//
+// Zwei Sub-Komponenten teilen sich eine Ansicht:
+// · `TemperatureReadout`  — Lufttemperatur mit Thermometer-Symbol.
+// · `WindIndicator`       — Wind **relativ zur Fahrtrichtung** (Gegen-/Rücken-/
+//   Seitenwind), dargestellt als rotierter Pfeil + Beschriftung.
+//
+// Routing zu einem gemeinsamen `WeatherPanel`, das per Preset-Chrome (Glass/Text)
+// gestylt und im `HUDOverlay`-Dispatcher (module: `.weather`) platziert wird.
+
+/// Zeigt die Lufttemperatur in °C (metrisch) bzw. °F (imperial) als kompakten
+/// `MetricCell`-Readout. Erscheint nur, wenn der Track Temperaturdaten führt.
+struct TemperatureReadout: View {
+    let temperature: Double?   // °C
+    let theme: HUDTheme
+    let scale: CGFloat
+    var units: UnitSystem = .metric
+
+    private var valueText: String {
+        guard let t = temperature else { return TelemetryFormat.placeholder }
+        let displayTemp = units == .imperial ? t * 9 / 5 + 32 : t
+        return String(format: "%.0f", displayTemp)
+    }
+
+    private var unitLabel: String { units == .imperial ? "°F" : "°C" }
+
+    var body: some View {
+        MetricCell(label: "TEMPERATUR", value: valueText, unit: unitLabel,
+                   theme: theme, scale: scale, valueSize: 26,
+                   icon: "thermometer.medium")
+    }
+}
+
+/// Pfeil, der den Wind **relativ zur Fahrtrichtung** anzeigt — als Windvektor aus
+/// Sicht des Fahrers (wie eine Fahne im Fahrtwind): der Pfeil zeigt, **wohin** der
+/// Wind relativ zur Fahrt bläst (Bildschirm „oben" = Fahrtrichtung).
+/// - `signedAngle` 0° → Pfeil nach oben: Wind bläst in Fahrtrichtung ⇒ **Rückenwind**.
+/// - `signedAngle` ±180° → Pfeil nach unten: Wind bläst entgegen ⇒ **Gegenwind**.
+/// - `signedAngle` −90° → Pfeil nach links, +90° → nach rechts (**Seitenwind**),
+///   je nachdem, auf welche Seite der Wind drückt.
+private struct WindArrow: View {
+    let relativeWind: RelativeWind
+    /// Vorzeichenbehafteter Winkel in Grad [−180, 180] = `windTo − heading`, wobei
+    /// `windTo = windBearing + 180` die Richtung ist, **in die** der Wind bläst.
+    /// Treibt direkt die Pfeilrotation (0 = Fahrtrichtung/oben).
+    let signedAngle: Double
+    let theme: HUDTheme
+    let scale: CGFloat
+
+    /// Drehwinkel des `arrow.up`: 0 = oben (Fahrtrichtung). Da der Pfeil die
+    /// Blas-Richtung des Windes zeigt, ist die Rotation direkt `signedAngle`
+    /// (0 = mit der Fahrt/Rückenwind nach oben, ±180 = gegen die Fahrt nach unten).
+    private var arrowRotation: Double {
+        signedAngle
+    }
+
+    private var kindLabel: String {
+        switch relativeWind.kind {
+        case .headwind:  return "Gegenwind"
+        case .tailwind:  return "Rückenwind"
+        case .crosswind: return "Seitenwind"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 4 * scale) {
+            ZStack {
+                Circle()
+                    .fill(theme.panelStroke.opacity(0.35))
+                    .frame(width: 44 * scale, height: 44 * scale)
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 22 * scale, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+                    .rotationEffect(.degrees(arrowRotation))
+                    .animation(.easeOut(duration: 0.3), value: arrowRotation)
+            }
+            Text(kindLabel)
+                .font(.system(size: 10 * scale, weight: theme.labelWeight))
+                .tracking(0.8 * scale)
+                .foregroundStyle(theme.textSecondary)
+        }
+    }
+}
+
+/// Verbund-Wetter-Readout: Temperatur (links) + Wind-Pfeil + km/h-Wert (rechts),
+/// horizontal angeordnet. Fehlende Felder werden ausgelassen (kein Flackern).
+///
+/// **Fahrt-Peilung:** Abgeleitet aus zwei aufeinanderfolgenden Track-Koordinaten
+/// rund um den aktuellen Fortschritt via `TrackHeading.bearing`. Sind keine
+/// Koordinaten vorhanden, entfällt der Wind-Pfeil.
+struct WeatherPanel: View {
+    let track: [TelemetrySample]
+    let sample: TelemetrySample
+    let progress: Double
+    let availability: MetricAvailability
+    let theme: HUDTheme
+    let scale: CGFloat
+    var units: UnitSystem = .metric
+
+    /// Heading aus den GPS-Koordinaten rund um den aktuellen Fortschritt.
+    private var heading: Double? {
+        let coords = track.compactMap(\.coordinate)
+        guard coords.count > 1 else { return nil }
+        let idx = Int(round(min(max(progress, 0), 1) * Double(coords.count - 1)))
+        let a = coords[max(idx - 1, 0)]
+        let b = coords[min(idx + 1, coords.count - 1)]
+        guard a != b else { return nil }
+        return TrackHeading.bearing(from: a, to: b)
+    }
+
+    /// Windrichtung und vorzeichenbehafteter relativer Winkel für `WindArrow`.
+    /// `signedAngle = windTo − heading` auf [−180, 180] (Richtung, **in die** der
+    /// Wind relativ zur Fahrt bläst):
+    /// - 0: bläst mit der Fahrt → Rückenwind
+    /// - ±180: bläst entgegen → Gegenwind frontal
+    /// - +90 bläst nach rechts, −90 nach links (Seitenwind)
+    private var windInfo: (rw: RelativeWind, signedAngle: Double)? {
+        guard let heading,
+              let windSpeed = sample.windSpeed, windSpeed > 0,
+              let windBearing = sample.windBearing else { return nil }
+        let rw = RelativeWind(heading: heading, windBearing: windBearing, windSpeed: windSpeed)
+        // Vorzeichenbehaftete Differenz: windTo (wohin der Wind bläst) - heading.
+        let windTo = (windBearing + 180).truncatingRemainder(dividingBy: 360)
+        var diff = (windTo - heading).truncatingRemainder(dividingBy: 360)
+        if diff > 180 { diff -= 360 }
+        if diff < -180 { diff += 360 }
+        return (rw, diff)
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 16 * scale) {
+            if availability.temperature {
+                TemperatureReadout(temperature: sample.temperature,
+                                   theme: theme, scale: scale, units: units)
+            }
+
+            if let info = windInfo, availability.wind {
+                Divider()
+                    .frame(height: 48 * scale)
+                    .opacity(0.4)
+
+                VStack(alignment: .leading, spacing: 2 * scale) {
+                    WindArrow(relativeWind: info.rw, signedAngle: info.signedAngle,
+                              theme: theme, scale: scale)
+                    windSpeedLabel(info.rw)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func windSpeedLabel(_ rw: RelativeWind) -> some View {
+        // Betrag der **relevanten** Komponente: bei Gegen-/Rückenwind die
+        // Längs-Komponente (|headComponent|), bei Seitenwind die Quer-Komponente.
+        // (Reiner Rückenwind hat headComponent < 0 → ohne abs() würde der Wert
+        //  fälschlich auf 0 fallen.)
+        let componentMPS = rw.kind == .crosswind ? rw.crossComponent : abs(rw.headComponent)
+        let displaySpeed = units.speed(fromMPS: componentMPS)
+        let unitStr = units == .imperial ? "mph" : "km/h"
+        HStack(alignment: .firstTextBaseline, spacing: 3 * scale) {
+            Text(String(format: "%.0f", displaySpeed))
+                .font(.system(size: 22 * scale, weight: .semibold, design: theme.valueDesign))
+                .monospacedDigit()
+                .foregroundStyle(theme.textPrimary)
+            Text(unitStr)
+                .font(.system(size: 10 * scale, weight: .medium))
+                .foregroundStyle(theme.textSecondary)
+        }
+    }
+}
+

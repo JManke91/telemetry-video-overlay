@@ -26,6 +26,23 @@ public struct TelemetrySample: Equatable, Sendable {
     /// Trittfrequenz in rpm.
     public var cadence: Double?
 
+    // MARK: Wetter
+    //
+    // `temperature` stammt direkt aus der Telemetriedatei (GPX `gpxtpx:atemp`,
+    // FIT-Record-Temperatur). Wind liefern diese Dateien **nicht** — er wird
+    // optional aus einer externen Wetter-API (Open-Meteo / Bright Sky) nach
+    // Koordinate+Zeitstempel ergänzt (`WeatherTimeline.merged(into:)`).
+
+    /// Lufttemperatur in °C.
+    public var temperature: Double?
+    /// Windgeschwindigkeit in m/s (Anzeige je nach System km/h bzw. mph).
+    public var windSpeed: Double?
+    /// **Meteorologische** Windrichtung in Grad — die Richtung, **aus der** der
+    /// Wind weht (0 = Nord, 90 = Ost). So liefern es Open-Meteo und Bright Sky.
+    public var windBearing: Double?
+    /// Windböen in m/s, falls die Quelle sie führt.
+    public var windGust: Double?
+
     public init(
         time: TimeInterval,
         coordinate: CLLocationCoordinate2D? = nil,
@@ -35,7 +52,11 @@ public struct TelemetrySample: Equatable, Sendable {
         grade: Double? = nil,
         heartRate: Double? = nil,
         power: Double? = nil,
-        cadence: Double? = nil
+        cadence: Double? = nil,
+        temperature: Double? = nil,
+        windSpeed: Double? = nil,
+        windBearing: Double? = nil,
+        windGust: Double? = nil
     ) {
         self.time = time
         self.coordinate = coordinate
@@ -46,6 +67,10 @@ public struct TelemetrySample: Equatable, Sendable {
         self.heartRate = heartRate
         self.power = power
         self.cadence = cadence
+        self.temperature = temperature
+        self.windSpeed = windSpeed
+        self.windBearing = windBearing
+        self.windGust = windGust
     }
 }
 

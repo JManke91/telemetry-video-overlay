@@ -54,7 +54,7 @@ final class OverlayCustomizationTests: XCTestCase {
     func testAllModulesCoverExpectedCases() {
         XCTAssertEqual(
             Set(OverlayModule.allCases),
-            [.speed, .distance, .map, .altitudeProfile, .performance, .metricsGrid, .time]
+            [.speed, .distance, .map, .altitudeProfile, .performance, .metricsGrid, .time, .weather]
         )
     }
 
@@ -150,6 +150,31 @@ final class OverlayCustomizationTests: XCTestCase {
         let decoded = try JSONDecoder().decode(OverlayCustomization.self, from: data)
         XCTAssertEqual(decoded, original)
         XCTAssertEqual(decoded.performanceMetrics, [.power])
+    }
+
+    // MARK: - Wetter-Opt-in (Rückwärtskompatibilität)
+
+    /// Ein altes `.voproj` ohne den `weatherEnabled`-Schlüssel dekodiert zu `nil`
+    /// (= deaktiviert) — kein Bruch bestehender Projekte.
+    func testDecodingLegacyJSONWithoutWeatherEnabledIsOff() throws {
+        let json = """
+        {"globalScale":1,"speedMaxKMH":60,"unitSystem":"metric","modules":[]}
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(OverlayCustomization.self, from: json)
+        XCTAssertNil(decoded.weatherEnabled,
+                     "Fehlendes Feld muss nil dekodieren (opt-out by default).")
+        XCTAssertFalse(decoded.isWeatherEnabled,
+                       "isWeatherEnabled muss bei nil false liefern.")
+    }
+
+    /// `weatherEnabled = true` übersteht einen Codable-Round-Trip.
+    func testWeatherEnabledRoundTrip() throws {
+        var original = OverlayCustomization.default
+        original.weatherEnabled = true
+        let data = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(OverlayCustomization.self, from: data)
+        XCTAssertEqual(decoded, original)
+        XCTAssertTrue(decoded.isWeatherEnabled)
     }
 
     // MARK: - Einheiten-Umrechnung (Phase 8.3)

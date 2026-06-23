@@ -56,7 +56,8 @@ public struct FITTelemetryParser {
                     distance: record.distance?.converted(to: .meters).value,
                     heartRate: record.heartRate?.value,
                     power: record.power?.converted(to: .watts).value,
-                    cadence: record.cadence?.value
+                    cadence: record.cadence?.value,
+                    temperature: record.temperature?.converted(to: .celsius).value
                 )
             )
         }

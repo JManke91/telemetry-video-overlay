@@ -75,11 +75,14 @@ struct HUDOverlay: View {
     /// der Track die Daten führt. Beim „Leistung"-Modul zusätzlich: ist mindestens
     /// einer der vom Nutzer gewählten Einzelwerte vorhanden? (Alle abgewählt ⇒
     /// das ganze Panel inkl. Hintergrund entfällt — kein leerer Kasten.)
+    /// Beim „Wetter"-Modul: Track muss mindestens eine Wetter-Größe führen.
     private func hasVisibleContent(_ module: OverlayModule, _ availability: MetricAvailability) -> Bool {
-        guard module == .performance else { return availability.has(module) }
-        return PerformanceMetric.allCases.contains { metric in
-            availability.has(metric) && customization.showsPerformanceMetric(metric)
+        if module == .performance {
+            return PerformanceMetric.allCases.contains { metric in
+                availability.has(metric) && customization.showsPerformanceMetric(metric)
+            }
         }
+        return availability.has(module)
     }
 
     /// Dispatcher: rendert ein einzelnes Modul im Stil des aktuellen Presets.
@@ -97,6 +100,7 @@ struct HUDOverlay: View {
         case .performance:     performanceModule(isPortrait: isPortrait, theme: theme, scale: scale)
         case .metricsGrid:     metricsGridModule(isPortrait: isPortrait, theme: theme, scale: scale)
         case .time:            timeModule(theme: theme, scale: scale)
+        case .weather:         weatherModule(isPortrait: isPortrait, theme: theme, scale: scale)
         }
     }
 
@@ -259,6 +263,23 @@ struct HUDOverlay: View {
     }
 
     @ViewBuilder
+    private func weatherModule(isPortrait: Bool, theme: HUDTheme, scale: CGFloat) -> some View {
+        let availability = MetricAvailability(track: track)
+        let units = customization.unitSystem
+        switch preset {
+        case .actionCamClassic:
+            // Action-Cam-Stil: nackte Glow-Readouts ohne Panel.
+            WeatherPanel(track: track, sample: sample, progress: progress,
+                         availability: availability, theme: theme, scale: scale, units: units)
+                .hudTextShadow(scale)
+        case .cleanMinimal, .sportDynamic, .dataDense:
+            WeatherPanel(track: track, sample: sample, progress: progress,
+                         availability: availability, theme: theme, scale: scale, units: units)
+                .glassPanel(theme, scale: scale)
+        }
+    }
+
+    @ViewBuilder
     private func timeModule(theme: HUDTheme, scale: CGFloat) -> some View {
         switch preset {
         case .actionCamClassic:
@@ -292,6 +313,7 @@ extension MetricAvailability {
         case .altitudeProfile: return altitude
         case .performance:     return hasAnyPerformance
         case .metricsGrid, .time: return true
+        case .weather:         return hasAnyWeather
         }
     }
 
@@ -413,7 +435,10 @@ extension HUDPreset {
             // Tempo (Held) unten links, Höhenprofil als breiter Streifen unten
             // mittig, Leistung als schmale vertikale Spalte unten rechts — die
             // drei sitzen bündig auf derselben unteren Kante (Bildzentrum frei).
+            // Wetter: oben rechts, stapelt unter Distanz — per Default versteckt
+            // (wird erst sichtbar, wenn der Track Wetterdaten führt und opt-in an).
             return [s(.map, .topLeading), s(.distance, .topTrailing),
+                    s(.weather, .topTrailing, false),
                     s(.speed, .bottomLeading), s(.altitudeProfile, .bottomCenter),
                     s(.performance, .bottomTrailing),
                     s(.time, .topTrailing, false), s(.metricsGrid, .topLeading, false)]
@@ -421,7 +446,8 @@ extension HUDPreset {
             return [s(.metricsGrid, .topLeading), s(.map, .topTrailing),
                     s(.altitudeProfile, .bottomCenter),
                     s(.speed, .bottomLeading, false), s(.distance, .topLeading, false),
-                    s(.performance, .bottomTrailing, false), s(.time, .topTrailing, false)]
+                    s(.performance, .bottomTrailing, false), s(.time, .topTrailing, false),
+                    s(.weather, .topTrailing, false)]
         case .actionCamClassic:
             // Klassisches Action-Cam-Layout: Zeit + Gesamtstrecke oben links,
             // Tritt/Herz rechts gestapelt, Kompass unten links, Neigungs-Dial
@@ -429,7 +455,8 @@ extension HUDPreset {
             return [s(.time, .topLeading), s(.distance, .topLeading),
                     s(.performance, .topTrailing), s(.map, .bottomLeading),
                     s(.altitudeProfile, .bottomCenter), s(.speed, .bottomTrailing),
-                    s(.metricsGrid, .topTrailing, false)]
+                    s(.metricsGrid, .topTrailing, false),
+                    s(.weather, .topLeading, false)]
         }
     }
 
@@ -459,6 +486,7 @@ extension HUDPreset {
             case .performance:     return CGSize(width: 360, height: 48)
             case .time:            return CGSize(width: 140, height: 60)
             case .metricsGrid:     return CGSize(width: 300, height: 300)
+            case .weather:         return CGSize(width: 220, height: 76)
             }
         case .sportDynamic:
             switch module {
@@ -471,6 +499,7 @@ extension HUDPreset {
             case .performance:     return CGSize(width: isPortrait ? 112 : 116, height: isPortrait ? 314 : 326)
             case .time:            return CGSize(width: 150, height: 84)
             case .metricsGrid:     return CGSize(width: 300, height: 300)
+            case .weather:         return CGSize(width: 240, height: 84)
             }
         case .dataDense:
             switch module {
@@ -481,6 +510,7 @@ extension HUDPreset {
             case .performance:     return CGSize(width: 320, height: 60)
             case .time:            return CGSize(width: 150, height: 76)
             case .metricsGrid:     return CGSize(width: 300, height: isPortrait ? 300 : 290)
+            case .weather:         return CGSize(width: 220, height: 76)
             }
         case .actionCamClassic:
             switch module {
@@ -491,6 +521,7 @@ extension HUDPreset {
             case .performance:     return CGSize(width: 220, height: isPortrait ? 250 : 280)
             case .time:            return CGSize(width: 150, height: 50)
             case .metricsGrid:     return CGSize(width: 300, height: 300)
+            case .weather:         return CGSize(width: 220, height: 70)
             }
         }
     }
@@ -509,6 +540,7 @@ extension OverlayModule {
         case .performance:     return "Leistung"
         case .metricsGrid:     return "Werte-Grid"
         case .time:            return "Zeit"
+        case .weather:         return "Wetter / Wind"
         }
     }
 
@@ -522,6 +554,7 @@ extension OverlayModule {
         case .performance:     return "heart.fill"
         case .metricsGrid:     return "square.grid.2x2.fill"
         case .time:            return "clock.fill"
+        case .weather:         return "wind"
         }
     }
 }

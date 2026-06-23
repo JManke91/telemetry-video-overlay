@@ -10,6 +10,142 @@ Daten-Overlay → Export.
 
 ## Aktueller Stand / Nächster Schritt
 
+- **Stand (2026-06-23, Wetter-APIs verkaufstauglich — Build-Weiche + Attribution +
+  DSGVO):** Vorbereitung für einen möglichen kommerziellen Vertrieb. **Kernregel:
+  der Release-Build nutzt keinen Provider mit non-commercial-Free-Tier (Open-Meteo)**,
+  nur frei-kommerzielle Quellen (Bright Sky/DWD). Debug bleibt unverändert (alle
+  Provider, für lokale, nicht-kommerzielle Nutzung).
+  - **Build-Weiche:** `WeatherBuildPolicy` (App, `WeatherService.swift`) mit
+    `#if DEBUG` → `allowsLicenseRestrictedProviders`. Verifiziert: das generierte
+    Xcode-Projekt setzt `SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG` **nur** in
+    Debug; `build-release.sh` archiviert `-configuration Release` (kein DEBUG) →
+    Open-Meteo fällt weg. `WeatherBuildPolicy.router` baut Bright Sky immer,
+    Open-Meteo nur in Debug.
+  - **Core:** `WeatherProvider.commercialUseAllowed` (BrightSky=true, OpenMeteo=false);
+    `WeatherProviderRouter.global` jetzt **optional** (`nil` ⇒ außerhalb DE kein
+    Provider), `provider(...)` optional, `fetch(...)` wirft neuen Fehler
+    `WeatherError.providerUnavailable`. Bright-Sky-Attribution = „Datenbasis:
+    Deutscher Wetterdienst (via Bright Sky)" (DWD-Quellenpflicht).
+  - **App:** `WeatherService` baut Router aus der Policy; der 15-Min-Open-Meteo-Pfad
+    ist zusätzlich policy-gegated (Release ruft Open-Meteo **nie**); `attributionString`/
+    `hasProvider` optional. `ProjectViewModel.fetchWeather` fängt `.providerUnavailable`
+    mit freundlicher Meldung („Wind nur innerhalb DE; Temperatur aus Datei bleibt").
+  - **DSGVO/Attribution (beide Builds):** Inspector zeigt vor dem ersten Einschalten
+    einen **Einwilligungsdialog** (nennt Empfänger je Build, „Standort+Zeit direkt an
+    den Dienst, kein Proxy"); permanenter Footer „Datenquellen: …" (build-abhängig:
+    Debug DWD+Open-Meteo/CC-BY, Release nur DWD). 15-Min-Toggle nur in Debug sichtbar.
+  - **+1 Test** (`WeatherServiceTests`: Router ohne global ⇒ DE via Bright Sky,
+    außerhalb DE `.providerUnavailable`; `commercialUseAllowed`-Flags). `swift build`
+    (Debug **und** `-c release`) grün. Reine Edits an bestehenden Dateien → **kein**
+    `gen-project.sh` nötig. **Offen:** Sicht-Abnahme (Einwilligungsdialog-Fluss);
+    vor echtem Verkauf zusätzlich Open-Meteo-Commercial-Abo *oder* DE-only,
+    Datenschutzerklärung + Lizenzen der Libraries (FIT SDK etc.) prüfen.
+
+- **Stand (2026-06-23, Wind-Auflösung optional 15-Min):** Auf Nutzer-Wunsch eine
+  **15-Minuten-Option** für den Wind ergänzt (statt nur stündlich). Hintergrund:
+  ERA5-Archiv (Open-Meteo) und DWD/Bright Sky sind nativ **stündlich**; wir holen
+  ohnehin die ganze Fahrt in **einem** Call (Limit unkritisch: 1/Fahrt gegen
+  10k/Tag). Der *einzige* echte Hebel für feiner ist Open-Meteos
+  *Historical-Forecast*-API mit `minutely_15` (nur global + jüngere Fahrten).
+  **Umsetzung:** `OpenMeteoWeatherProvider.Resolution {hourly, quarterHourly}` —
+  `quarterHourly` nutzt `historical-forecast-api`-Host + `minutely_15`-Param/Block;
+  `parse` liest robust den vorhandenen Block (`hourly` **oder** `minutely_15`).
+  `OverlayCustomization.weatherHighResolution: Bool?` (additiv/abwärtskompatibel
+  wie `weatherEnabled`). `WeatherService.fetchTimeline(for:highResolution:)`
+  versucht 15-Min **nur außerhalb DE** und fällt bei leerem/fehlerhaftem Ergebnis
+  **still auf stündlich** zurück (best-effort, `try?`). `ProjectViewModel.
+  isWeatherHighResolution` (Setter triggert Neu-Abruf); Inspector-Unter-Toggle
+  „Feinere Auflösung (15 min)" (nur sichtbar wenn Wetter an) mit Help-Hinweis
+  (DE/ältere Fahrten ⇒ stündlich). **+2 Tests** (`WeatherServiceTests`: 15-Min-URL/
+  Host, `minutely_15`-Parsing). Reine Edits an bestehenden Dateien → **kein**
+  `gen-project.sh` nötig. `swift build` (App+Core) grün; Test-Suite läuft.
+  **Offen:** Sicht-Abnahme (Toggle-Fluss, 15-Min an echter junger Fahrt).
+
+- **Stand (2026-06-22, Wetter/Wind — App-Schicht vollständig implementiert):**
+  Die komplette App-Schicht des Wetter/Wind-Features steht. `swift build` grün,
+  `swift test` **204 Tests, 0 Fehler** (vorbestehender 9.6c-Fehler war durch den
+  neuen `.weather`-Case getriggert und ist durch das Test-Update mitbehoben).
+  **Umgesetzt:**
+  - `Sources/VideoOverlayApp/Weather/WeatherService.swift` (neues `actor`):
+    kapselt `URLSession` als `WeatherDataFetcher`, liefert `fetchTimeline(for:)`
+    (repräsentative Koordinate = Mittelpunkt, Zeitraum ±1 h verbreitert) und
+    `attributionString(for:)` für die UI. Keine Force-Unwraps, typed throws.
+  - `WeatherSample`/`WeatherTimeline` in Core auf `Codable` erweitert (war nur
+    `Equatable, Sendable`) — nötig für `.voproj`-Persistenz.
+  - `ProjectDocument` um optionales `weatherTimeline: WeatherTimeline?` ergänzt
+    (rückwärtskompatibel, `nil`-Default). Alte `.voproj` dekodieren unverändert.
+  - `OverlayCustomization` um `weatherEnabled: Bool?` + `isWeatherEnabled`
+    ergänzt (gleiches `nil`-Muster wie `performanceMetrics`; Default `false`).
+  - `OverlayModule` um `.weather`-Case erweitert (additiv, Codable-sicher).
+  - `MetricAvailability` um `temperature: Bool` + `wind: Bool` + `hasAnyWeather`
+    ergänzt (neue stored properties in der bestehenden `init`).
+  - `HUDComponents.swift`: neue Komponenten `TemperatureReadout` (°C/°F via
+    `UnitSystem`), `WindArrow` (rotierter Pfeil mit **vorzeichenbehaftetem** Winkel
+    für Links/Rechts-Unterscheidung), `WeatherPanel` (Verbund: Temp + Trennlinie
+    + Pfeil + Geschwindigkeit). Heading aus `TrackHeading.bearing` auf Nachbar-
+    Koordinaten um den Fortschritt; `RelativeWind`-Klassifizierung (Gegen-/
+    Rücken-/Seitenwind, Komponenten). Erscheint nur bei vorhandenen Wetterdaten
+    (kein Leer-Panel).
+  - `HUDPresets.swift`: `.weather`-Modul im Dispatcher (`weatherModule`), in allen
+    vier Preset-Styles (Glass-Panel für cleanMinimal/sportDynamic/dataDense, Glow-
+    Text für actionCamClassic), in allen Layout-Slot-Listen (per Default versteckt),
+    in `moduleDesignSize`, `has(_ module:)`, `title`/`icon`.
+  - `ProjectViewModel`: `isWeatherEnabled` (get/set via `customization.weatherEnabled`),
+    `updateWeatherIfNeeded()` (abbrechbarer Task, opt-in-bewusst), `fetchWeather`
+    (async off-main, setzt `weatherTimeline`/`weatherAttribution`/`weatherError`/
+    `isFetchingWeather`), `applyWeatherTimeline` (ruft `.merged(into:)` auf, macht
+    Modul sichtbar). Verdrahtung: `loadTelemetry` (neuer Parameter `clearWeatherCache`),
+    `newProject`, `apply(_:)` (gecachte Timeline wiederherstellen + anwenden).
+  - `EditorView / OverlayInspector`: neuer `weatherSection` — Toggle „Wetter-
+    daten abrufen" (disabled ohne GPS-Koordinaten), Progress-Indikator, Fehler-
+    Label, Attribution-Zeile, Footer mit Privacy-Hinweis + CC-BY-Hinweis.
+  - 2 neue Tests in `OverlayCustomizationTests` (Legacy-JSON ohne `weatherEnabled`
+    → `nil`/`false`; `weatherEnabled = true` Round-Trip).
+  - `gen-project.sh` ausgeführt → `WeatherService.swift` in Xcode registriert.
+  **Offene Punkte / Sicht-Abnahme nötig:**
+  - Wind-Pfeil-Richtungslogik (Vorzeichen des relativen Winkels) am Live-Clip
+    prüfen: 0° = Pfeil nach unten (Rückenwind von hinten), 180° = Pfeil nach oben
+    (Gegenwind frontal), ±90° = Seitenwind. Am echten Track im Editor verifizieren.
+  - Wetter-Panel-Größe und -Position im HUD (besonders bei schmalen Video-Formaten).
+    Default: per Slot `visible: false` — erst nach dem ersten erfolgreichen Abruf
+    automatisch eingeblendet. Nutzer kann es dann im Inspector manuell auf/ab.
+  - Netzwerk-Abnahme: einmal Wetter opt-in + Track mit DE-Koordinaten ausprobieren
+    (Bright Sky), einmal Ausland (Open-Meteo). Attribution-Anzeige im Inspector
+    prüfen.
+  - Projekt speichern und wieder öffnen: gecachte Timeline muss offline funktionieren
+    (kein erneuter Netzwerk-Abruf nach `.voproj`-Öffnen, solange Daten frisch).
+
+- **Stand (2026-06-22, Wetter/Wind — Core-Fundament gelegt, fully testbar):** Neues
+  Feature „Wetter-Overlay" begonnen. **Analyse-Befund:** Strava/Garmin-GPX führen
+  bereits **Temperatur** (`gpxtpx:atemp`, im `evening-ride`/`strava-Fahrt`-Fixture
+  durchgehend), aber **keinen Wind**; Wind nur via externe API. **Entscheidung (User):**
+  Bright Sky (DWD) für DE-Tracks (gratis inkl. kommerziell), Open-Meteo global als
+  Fallback (CC-BY 4.0 → Attribution nötig); Abruf als **Client-Direktcall, opt-in pro
+  Projekt** (kein Proxy → bleibt im non-commercial-Free-Muster).
+  **Umgesetzt (Core, App-frei):**
+  - `TelemetrySample` um `temperature`/`windSpeed`/`windBearing`(met. „woher", 0=N)/
+    `windGust` erweitert; `TelemetryInterpolation` interpoliert sie mit (Bearing über
+    den **kürzesten Bogen**, neuer `lerpAngle`), inkl. Stand-Sample in Pausen.
+  - GPX-Parser mappt `atemp`→`temperature` (war schon im Dict, wurde verworfen);
+    FIT-Parser mappt `record.temperature`.
+  - Neues `Sources/VideoOverlayCore/Weather/`: `WeatherSample`/`WeatherTimeline`
+    (stündlich, lineare + Winkel-Interpolation), `WeatherProvider`-Protokoll mit
+    **injizierter** `WeatherDataFetcher` (Core bleibt `URLSession`-frei/rein),
+    `OpenMeteoWeatherProvider` (archive-api, `wind_speed_unit=ms`, UTC),
+    `BrightSkyWeatherProvider` (DWD; **km/h→m/s** normiert), `WeatherProviderRouter`
+    (DE-Bounding-Box → DWD, sonst global), `WeatherTimeline.merged(into:)`
+    (Wind an Samples nach absolutem Zeitstempel; **Datei-Temp hat Vorrang**),
+    `RelativeWind` (Gegen-/Rücken-/Seitenwind + Komponenten) + `TrackHeading.bearing`.
+  - **+11 Tests** (`WeatherServiceTests` 10 grün; `TelemetryParserTests` um
+    `atemp`-Assertion ergänzt). `swift build`(Core) grün.
+  - **Nächster Schritt (App-Schicht, noch offen — braucht `gen-project.sh`):**
+    (1) `WeatherService`/Fetcher in der App per `URLSession` (opt-in pro Projekt,
+    Attribution-Hinweis); (2) Overlay-Modul `OverlayModule.weather`/`.wind` +
+    HUD-Komponenten (Temp-Readout, Wind-Pfeil relativ zur Fahrtrichtung) in
+    `HUDComponents`/`HUDPresets`/`HUDTheme`; (3) `ProjectViewModel`-Verdrahtung
+    (Fetch bei Import/Opt-in, `.voproj`-Persistenz der Opt-in-Wahl);
+    (4) Sicht-Abnahme. Kann an `swift-expert`-Agent delegiert werden.
+
 - **Stand (2026-06-22, Sync-Panel UX-Neuordnung — Status/Aktion/Ergebnis
   zusammengeführt + Kurven-Herkunft benannt):** Das Sync-Panel unter dem Preview war
   zerstreut: der Verfeinerungs-Button „Aus Bewegung" stand rechts, **getrennt** von der

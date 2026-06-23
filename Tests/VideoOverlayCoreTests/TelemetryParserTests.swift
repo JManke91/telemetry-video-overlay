@@ -35,6 +35,8 @@ final class TelemetryParserTests: XCTestCase {
         XCTAssertEqual(first.altitude ?? 0, 518.6, accuracy: 0.01)
         XCTAssertEqual(first.heartRate ?? 0, 116, accuracy: 0.5)
         XCTAssertEqual(first.cadence ?? -1, 0, accuracy: 0.5)
+        // `gpxtpx:atemp` (Lufttemperatur) wird jetzt mitgelesen.
+        XCTAssertEqual(first.temperature ?? .nan, 26, accuracy: 0.5)
     }
 
     func testGPXHasNoNativeSpeedOrDistance() throws {

@@ -40,6 +40,11 @@ public struct ProjectDocument: Codable, Equatable, Sendable {
     /// Vom Nutzer angepasstes Overlay-Layout/-Styling (Phase 8). `nil` bei
     /// v1-Dokumenten ⇒ App seedet aus dem Preset.
     public var customization: OverlayCustomization?
+    /// Zuletzt abgerufene Wetter-Timeline (optional). Wird gecacht, damit das
+    /// Projekt auch offline funktioniert und kein erneuter API-Abruf nötig ist.
+    /// `nil` bei Dokumenten ohne Wetter-Opt-in oder ohne vorherigen Abruf.
+    /// Rückwärtskompatibel — fehlt der Schlüssel im JSON, dekodiert `nil`.
+    public var weatherTimeline: WeatherTimeline?
 
     public init(
         version: Int = ProjectDocument.currentVersion,
@@ -47,7 +52,8 @@ public struct ProjectDocument: Codable, Equatable, Sendable {
         telemetry: FileReference? = nil,
         manualOffset: TimeInterval = 0,
         presetID: String,
-        customization: OverlayCustomization? = nil
+        customization: OverlayCustomization? = nil,
+        weatherTimeline: WeatherTimeline? = nil
     ) {
         self.version = version
         self.video = video
@@ -55,6 +61,7 @@ public struct ProjectDocument: Codable, Equatable, Sendable {
         self.manualOffset = manualOffset
         self.presetID = presetID
         self.customization = customization
+        self.weatherTimeline = weatherTimeline
     }
 }
 

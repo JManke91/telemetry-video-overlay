@@ -702,6 +702,8 @@ private struct OverlayInspector: View {
     let isPortrait: Bool
     /// Preset, dessen Anwendung noch bestätigt werden muss (verwirft Anpassungen).
     @State private var pendingPreset: HUDPreset?
+    /// Steuert den DSGVO-Einwilligungsdialog vor dem ersten Wetter-Abruf.
+    @State private var showsWeatherConsent = false
 
     var body: some View {
         Form {
@@ -790,6 +792,8 @@ private struct OverlayInspector: View {
                 .foregroundStyle(.secondary)
             }
 
+            weatherSection
+
             moduleSection
 
             if let module = selectedModule {
@@ -817,6 +821,125 @@ private struct OverlayInspector: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Overlay")
+    }
+
+    // MARK: - Wetter-Opt-in (Phase: Wetter-Overlay)
+
+    @ViewBuilder
+    private var weatherSection: some View {
+        let hasTrackWithCoords = MetricAvailability(track: project.trackSamples).coordinate
+        Section {
+            Toggle(isOn: weatherEnabledBinding) {
+                Label("Wetterdaten abrufen", systemImage: "wind")
+            }
+            .disabled(!hasTrackWithCoords)
+            .help(hasTrackWithCoords
+                  ? "GPS-Koordinaten werden direkt an die Wetter-API gesendet."
+                  : "Zum Abrufen muss der Track GPS-Koordinaten enthalten.")
+            .confirmationDialog(
+                "Wetterdaten abrufen?",
+                isPresented: $showsWeatherConsent,
+                titleVisibility: .visible
+            ) {
+                Button("Einverstanden – abrufen") {
+                    project.isWeatherEnabled = true
+                    project.updateWeatherIfNeeded()
+                }
+                Button("Abbrechen", role: .cancel) {}
+            } message: {
+                Text(weatherConsentMessage)
+            }
+
+            // 15-Min-Option läuft über Open-Meteo → nur sinnvoll/erlaubt, wenn der
+            // Build lizenz-beschränkte Provider nutzen darf (Debug). Im Release
+            // ausgeblendet (dort nur Bright Sky/DWD = stündlich).
+            if project.isWeatherEnabled, WeatherBuildPolicy.allowsLicenseRestrictedProviders {
+                Toggle(isOn: weatherHighResBinding) {
+                    Text("Feinere Auflösung (15 min)")
+                }
+                .toggleStyle(.checkbox)
+                .padding(.leading, 20)
+                .help("Wind viertelstündlich statt stündlich — nur außerhalb "
+                      + "Deutschlands (Open-Meteo) und für jüngere Fahrten; sonst "
+                      + "automatisch stündlich.")
+            }
+
+            if project.isFetchingWeather {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Wetterdaten werden geladen …")
+                        .foregroundStyle(.secondary)
+                        .font(.caption)
+                }
+            }
+
+            if let error = project.weatherError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red)
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let attribution = project.weatherAttribution {
+                Text("Quelle: \(attribution)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            Text("Wetter")
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Opt-in pro Projekt. Bei Aktivierung werden Standort (GPS) und "
+                     + "Zeit der Aktivität direkt an den Wetterdienst gesendet — ohne "
+                     + "Zwischenserver. Siehe Datenschutzerklärung.")
+                Text("Datenquellen: \(weatherSourcesDescription)")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Beschreibt die in **diesem Build** genutzten Quellen (Attribution/Impressum).
+    private var weatherSourcesDescription: String {
+        WeatherBuildPolicy.allowsLicenseRestrictedProviders
+            ? "Deutscher Wetterdienst (DWD, via Bright Sky) für Deutschland; "
+                + "Open-Meteo / ERA5 (CC BY 4.0) global."
+            : "Deutscher Wetterdienst (DWD, via Bright Sky). Winddaten nur "
+                + "innerhalb Deutschlands."
+    }
+
+    /// DSGVO-Einwilligungstext — nennt die Empfänger je nach Build.
+    private var weatherConsentMessage: String {
+        "Zur Anzeige von Temperatur und Wind werden Standort (GPS-Koordinaten) und "
+            + "Zeit dieser Aktivität direkt an folgende Dienste gesendet: "
+            + "\(weatherSourcesDescription) "
+            + "Es werden keine Daten über einen eigenen Server geleitet. "
+            + "Du kannst dies jederzeit wieder ausschalten."
+    }
+
+    private var weatherEnabledBinding: Binding<Bool> {
+        Binding(
+            get: { project.isWeatherEnabled },
+            set: { newValue in
+                if newValue {
+                    // Einschalten erst nach ausdrücklicher Einwilligung (DSGVO).
+                    showsWeatherConsent = true
+                } else {
+                    project.isWeatherEnabled = false
+                    project.updateWeatherIfNeeded()
+                }
+            }
+        )
+    }
+
+    private var weatherHighResBinding: Binding<Bool> {
+        Binding(
+            get: { project.isWeatherHighResolution },
+            // Der Setter im ViewModel löst selbst den Neu-Abruf aus.
+            set: { project.isWeatherHighResolution = $0 }
+        )
     }
 
     // MARK: - Modul-Liste (Sichtbarkeit, Auswahl)

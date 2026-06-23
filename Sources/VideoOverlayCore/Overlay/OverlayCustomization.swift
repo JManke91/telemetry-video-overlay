@@ -12,9 +12,9 @@ import Foundation
 /// etabliert; die `modules`-Positionen treibt erst der Layout-Refactor in 8.2.
 
 /// Die anpassbaren Overlay-Module. `metricsGrid` ist das Verbund-Grid des
-/// „Data Dense"-Presets, `time` eigenständig.
+/// „Data Dense"-Presets, `time` eigenständig, `weather` das Wetter/Wind-Modul.
 public enum OverlayModule: String, Codable, CaseIterable, Sendable {
-    case speed, distance, map, altitudeProfile, performance, metricsGrid, time
+    case speed, distance, map, altitudeProfile, performance, metricsGrid, time, weather
 }
 
 /// Die Einzelwerte des „Leistung"-Moduls. Sie teilen sich eine Ansicht/einen
@@ -94,6 +94,16 @@ public struct OverlayCustomization: Codable, Equatable, Sendable {
     /// Feld, die den Schlüssel nicht enthalten.
     public var performanceMetrics: Set<PerformanceMetric>?
 
+    /// Opt-in: Wetterdaten aus der API abrufen? `nil` ⇒ `false` (off by default).
+    /// Rückwärtskompatibel — Projekte ohne diesen Schlüssel dekodieren weiter
+    /// (gleiche Semantik wie das `performanceMetrics`-Muster).
+    public var weatherEnabled: Bool?
+
+    /// Optional: Wind in **15-Minuten-Auflösung** statt stündlich abrufen
+    /// (nur Open-Meteo/global + jüngere Fahrten; sonst stiller Fallback auf
+    /// stündlich). `nil` ⇒ `false` (stündlich). Rückwärtskompatibel wie oben.
+    public var weatherHighResolution: Bool?
+
     public init(
         accent: RGBAColor? = nil,
         globalScale: Double = 1,
@@ -101,7 +111,9 @@ public struct OverlayCustomization: Codable, Equatable, Sendable {
         speedMaxKMH: Double = 60,
         unitSystem: UnitSystem = .metric,
         modules: [ModuleConfig] = [],
-        performanceMetrics: Set<PerformanceMetric>? = nil
+        performanceMetrics: Set<PerformanceMetric>? = nil,
+        weatherEnabled: Bool? = nil,
+        weatherHighResolution: Bool? = nil
     ) {
         self.accent = accent
         self.globalScale = globalScale
@@ -110,7 +122,15 @@ public struct OverlayCustomization: Codable, Equatable, Sendable {
         self.unitSystem = unitSystem
         self.modules = modules
         self.performanceMetrics = performanceMetrics
+        self.weatherEnabled = weatherEnabled
+        self.weatherHighResolution = weatherHighResolution
     }
+
+    /// Ist der Wetter-API-Abruf für dieses Projekt aktiviert? Default `false`.
+    public var isWeatherEnabled: Bool { weatherEnabled ?? false }
+
+    /// Soll der Wind viertelstündlich abgerufen werden? Default `false` (stündlich).
+    public var isWeatherHighResolution: Bool { weatherHighResolution ?? false }
 
     /// Soll dieser Leistungs-Einzelwert angezeigt werden? `nil`-Set ⇒ alle.
     /// (Wirkt nur als Nutzer-Wahl; die tatsächliche Anzeige verlangt zusätzlich,

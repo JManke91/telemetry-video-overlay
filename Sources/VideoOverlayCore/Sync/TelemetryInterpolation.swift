@@ -130,7 +130,11 @@ extension TelemetryTrack {
             grade: lerp(a.grade, b.grade, f),
             heartRate: lerp(a.heartRate, b.heartRate, f),
             power: lerp(a.power, b.power, f),
-            cadence: lerp(a.cadence, b.cadence, f)
+            cadence: lerp(a.cadence, b.cadence, f),
+            temperature: lerp(a.temperature, b.temperature, f),
+            windSpeed: lerp(a.windSpeed, b.windSpeed, f),
+            windBearing: lerpAngle(a.windBearing, b.windBearing, f),
+            windGust: lerp(a.windGust, b.windGust, f)
         )
     }
 
@@ -153,7 +157,11 @@ extension TelemetryTrack {
             grade: a.grade,
             heartRate: lerp(a.heartRate, b.heartRate, f),
             power: 0,
-            cadence: 0
+            cadence: 0,
+            temperature: lerp(a.temperature, b.temperature, f),
+            windSpeed: lerp(a.windSpeed, b.windSpeed, f),
+            windBearing: lerpAngle(a.windBearing, b.windBearing, f),
+            windGust: lerp(a.windGust, b.windGust, f)
         )
     }
 
@@ -162,6 +170,23 @@ extension TelemetryTrack {
     static func lerp(_ a: Double?, _ b: Double?, _ f: Double) -> Double? {
         switch (a, b) {
         case let (a?, b?): return a + (b - a) * f
+        case let (a?, nil): return a
+        case let (nil, b?): return b
+        case (nil, nil): return nil
+        }
+    }
+
+    /// Interpolation zweier optionaler **Winkel** (Grad) auf dem kürzesten Bogen,
+    /// damit z.B. 350°→10° über 0° (Δ +20°) statt rückwärts über 180° gemittelt
+    /// wird. Fehlt eine Seite, wird die vorhandene übernommen.
+    static func lerpAngle(_ a: Double?, _ b: Double?, _ f: Double) -> Double? {
+        switch (a, b) {
+        case let (a?, b?):
+            var delta = (b - a).truncatingRemainder(dividingBy: 360)
+            if delta > 180 { delta -= 360 }
+            if delta < -180 { delta += 360 }
+            let r = (a + delta * f).truncatingRemainder(dividingBy: 360)
+            return r < 0 ? r + 360 : r
         case let (a?, nil): return a
         case let (nil, b?): return b
         case (nil, nil): return nil

@@ -57,6 +57,29 @@ final class ProjectViewModel {
     /// Manueller Sync-Feinabgleich in Sekunden (Slider). Wird zum Auto-Offset addiert.
     var manualOffset: TimeInterval = 0
 
+    // MARK: - Wetter / Wind (Phase: Wetter-Overlay)
+
+    /// Gemeinsamer Wetter-Dienst (URLSession-backed, per-App-Singleton).
+    private let weatherService = WeatherService()
+
+    /// Zuletzt abgerufene Wetter-Timeline für den aktuellen Track. `nil`, solange
+    /// kein Abruf erfolgte oder der Track keine Koordinaten / kein Startdatum hat.
+    /// Wird beim Projekt-Öffnen aus `ProjectDocument.weatherTimeline` (Codable)
+    /// wiederhergestellt, um offline arbeiten zu können.
+    var weatherTimeline: WeatherTimeline?
+
+    /// Laufender Wetter-Abruf — abbrechbar (z. B. bei Track-/Projektwechsel).
+    private var weatherFetchTask: Task<Void, Never>?
+
+    /// Letzte Wetter-Fehlermeldung (nil = kein Fehler).
+    var weatherError: String?
+
+    /// Läuft gerade ein Wetter-Abruf?
+    var isFetchingWeather = false
+
+    /// Attribution-String des zuletzt genutzten Wetter-Providers (nil = noch kein Abruf).
+    var weatherAttribution: String?
+
     // MARK: - Auto-Sync (Phase 9.2, Tier 2: Kreuzkorrelation)
 
     /// Phasen einer laufenden „Aus Bewegung"-Analyse. Zweistufig, weil die Operation
@@ -269,7 +292,11 @@ final class ProjectViewModel {
     }
 
     /// Lädt & parst eine Telemetrie-Datei (GPX/FIT) abseits des Main-Actors.
-    func loadTelemetry(url: URL) async {
+    ///
+    /// - Parameter clearWeatherCache: `true` (Default) beim Nutzer-Import —
+    ///   vorhandene Timeline verwerfen und ggf. neu abrufen. `false` beim
+    ///   Projekt-Öffnen, damit `apply(_:)` die gecachte Timeline selbst anwendet.
+    func loadTelemetry(url: URL, clearWeatherCache: Bool = true) async {
         isLoading = true
         importError = nil
         defer { isLoading = false }
@@ -282,6 +309,11 @@ final class ProjectViewModel {
             previewTime = 0
             clearDetectedSync()
             updateAnchorEstimate() // Phase 9.5b: neuer Track ggf. gegen Startkoordinate.
+            // Wetter: beim Nutzer-Import Timeline verwerfen und ggf. frisch abrufen.
+            if clearWeatherCache {
+                weatherTimeline = nil
+                updateWeatherIfNeeded()
+            }
         } catch {
             track = nil
             telemetryURL = nil
@@ -291,6 +323,93 @@ final class ProjectViewModel {
 
     /// Setzt den manuellen Feinabgleich zurück (Auto-Sync bleibt).
     func resetManualOffset() { manualOffset = 0 }
+
+    // MARK: - Wetter-Opt-in & Abruf
+
+    /// Ist der Wetter-API-Abruf für dieses Projekt aktiviert?
+    var isWeatherEnabled: Bool {
+        get { customization.isWeatherEnabled }
+        set { customization.weatherEnabled = newValue ? true : nil }
+    }
+
+    /// Soll der Wind in 15-Minuten-Auflösung abgerufen werden? Wirkt nur global
+    /// (Open-Meteo); DE/Bright Sky bleibt stündlich. Umschalten löst — falls
+    /// aktiviert — einen Neu-Abruf aus.
+    var isWeatherHighResolution: Bool {
+        get { customization.isWeatherHighResolution }
+        set {
+            customization.weatherHighResolution = newValue ? true : nil
+            weatherTimeline = nil
+            updateWeatherIfNeeded()
+        }
+    }
+
+    /// Startet oder beendet den Wetter-Abruf je nach `isWeatherEnabled`.
+    /// Wird aufgerufen, wenn der Nutzer den Opt-in-Schalter umlegt **oder** nach
+    /// dem Laden eines Tracks mit Zeitstempel (= absolutem `startDate`).
+    func updateWeatherIfNeeded() {
+        weatherFetchTask?.cancel()
+        weatherFetchTask = nil
+        guard isWeatherEnabled, let track else {
+            // Opt-out: vorhandene Timeline behalten (für Offline-Anzeige).
+            return
+        }
+        weatherFetchTask = Task { await fetchWeather(for: track) }
+    }
+
+    /// Holt Wetterdaten für `track` und verdrahtet sie via `WeatherTimeline.merged`.
+    private func fetchWeather(for track: TelemetryTrack) async {
+        isFetchingWeather = true
+        weatherError = nil
+        defer { isFetchingWeather = false }
+
+        do {
+            let timeline = try await weatherService.fetchTimeline(
+                for: track,
+                highResolution: customization.isWeatherHighResolution
+            )
+            guard !Task.isCancelled else { return }
+            weatherTimeline = timeline
+            // Attribution ermitteln — nutzt die gleiche Routing-Logik wie der Abruf.
+            if let coord = track.samples.compactMap(\.coordinate).first {
+                weatherAttribution = await weatherService.attributionString(for: coord)
+            }
+            applyWeatherTimeline(timeline, to: track)
+        } catch is CancellationError {
+            // Abbruch ist kein Fehler.
+        } catch WeatherError.providerUnavailable {
+            // Release-Build außerhalb DE: kein frei-kommerzieller Provider.
+            weatherError = "Winddaten sind in dieser Version nur innerhalb Deutschlands "
+                + "verfügbar. Die Temperatur aus der Aktivitätsdatei wird weiterhin angezeigt."
+        } catch {
+            weatherError = "Wetterdaten konnten nicht geladen werden: \(error.localizedDescription)"
+        }
+    }
+
+    /// Reichert den aktuellen Track mit den Wetterdaten an und ersetzt `self.track`.
+    /// Nicht-destruktiv: liefert eine neue `TelemetryTrack`-Kopie (alle anderen
+    /// Felder bleiben unverändert).
+    private func applyWeatherTimeline(_ timeline: WeatherTimeline, to track: TelemetryTrack) {
+        self.track = timeline.merged(into: track)
+        // Wetter-Modul einblenden, wenn noch nicht im Layout vorhanden.
+        ensureWeatherModuleVisible()
+    }
+
+    /// Stellt sicher, dass das Wetter-Modul nach einem erfolgreichen Abruf
+    /// sichtbar ist. Wurde es vom Nutzer explizit ausgeblendet, bleibt das
+    /// erhalten (nur beim allerersten Einblenden aktiv).
+    private func ensureWeatherModuleVisible() {
+        // Ist es schon im eigenen Layout, nichts tun (Nutzer hat entschieden).
+        if customization.modules.contains(where: { $0.module == .weather }) { return }
+        // Noch kein eigenes Layout → beim Seeden wird weather vom Solver platziert.
+        // Der Solver setzt es per Default auf unsichtbar (Slot visible: false) —
+        // hier setzen wir es explizit auf sichtbar.
+        let portrait: Bool = video?.displaySize.map { $0.height > $0.width } ?? false
+        seedModulesIfNeeded(isPortrait: portrait)
+        if let i = customization.modules.firstIndex(where: { $0.module == .weather }) {
+            customization.modules[i].isVisible = true
+        }
+    }
 
     // MARK: - Geführter Manuell-Abgleich (Phase 9.7b)
 
@@ -759,7 +878,8 @@ final class ProjectViewModel {
             telemetry: telemetryURL.map { ProjectFile.reference(for: $0) },
             manualOffset: manualOffset,
             presetID: selectedPreset.rawValue,
-            customization: customization
+            customization: customization,
+            weatherTimeline: weatherTimeline
         )
     }
 
@@ -791,6 +911,8 @@ final class ProjectViewModel {
 
     /// Setzt das Projekt auf den leeren Anfangszustand zurück.
     func newProject() {
+        weatherFetchTask?.cancel()
+        weatherFetchTask = nil
         video = nil
         track = nil
         telemetryURL = nil
@@ -804,6 +926,10 @@ final class ProjectViewModel {
         selectedPreset = .sportDynamic
         customization = .default
         importError = nil
+        weatherTimeline = nil
+        weatherError = nil
+        weatherAttribution = nil
+        isFetchingWeather = false
         clearDetectedSync()
         stage = .importStage
     }
@@ -811,12 +937,17 @@ final class ProjectViewModel {
     /// Stellt Preset/Offset wieder her und lädt die referenzierten Dateien.
     /// Nicht (mehr) auffindbare Dateien werden gesammelt gemeldet.
     private func apply(_ document: ProjectDocument) async {
+        weatherFetchTask?.cancel()
+        weatherFetchTask = nil
         selectedPreset = HUDPreset(rawValue: document.presetID) ?? .sportDynamic
         // v2-Dokumente bringen ihre Anpassungen mit; v1 (`nil`) startet neutral
         // (= Seed aus dem Preset über den `HUDOverlay`-Fallback).
         customization = document.customization ?? .default
         manualOffset = document.manualOffset
         previewTime = 0
+        // Gecachte Wetter-Timeline wiederherstellen (Offline-Betrieb).
+        weatherTimeline = document.weatherTimeline
+        weatherError = nil
 
         var missing: [String] = []
 
@@ -833,7 +964,9 @@ final class ProjectViewModel {
 
         if let ref = document.telemetry {
             if let url = ProjectFile.resolve(ref) {
-                await loadTelemetry(url: url)
+                // `clearWeatherCache: false` — `apply` verwaltet die Wetter-Timeline
+                // selbst: sie wurde oben aus dem Dokument wiederhergestellt.
+                await loadTelemetry(url: url, clearWeatherCache: false)
             } else {
                 track = nil
                 telemetryURL = nil
@@ -842,6 +975,14 @@ final class ProjectViewModel {
         } else {
             track = nil
             telemetryURL = nil
+        }
+
+        // Gecachte Timeline auf den wiederhergestellten Track anwenden.
+        // Falls opt-in und kein Cache: frisch abrufen.
+        if let timeline = weatherTimeline, let restoredTrack = track {
+            applyWeatherTimeline(timeline, to: restoredTrack)
+        } else if isWeatherEnabled {
+            updateWeatherIfNeeded()
         }
 
         if !missing.isEmpty {
