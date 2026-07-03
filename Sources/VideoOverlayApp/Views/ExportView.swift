@@ -16,11 +16,21 @@ struct ExportView: View {
                 StagePlaceholder(
                     title: "Export",
                     systemImage: "square.and.arrow.up",
-                    message: "Zuerst ein Video im Import-Schritt laden."
+                    message: "Zuerst ein Video im Import-Schritt laden.",
+                    actionTitle: "Zum Import",
+                    action: { project.stage = .importStage }
                 )
             }
         }
         .navigationTitle("Export")
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            WizardFooterBar(
+                onBack: { project.stage = .editor },
+                backTitle: "Zurück zum Editor",
+                backDisabled: controller.isExporting,
+                stage: .export
+            )
+        }
         .onAppear {
             if let video = project.video { controller.configureDefaults(from: video) }
         }
@@ -33,6 +43,30 @@ struct ExportView: View {
         @Bindable var controller = controller
 
         return Form {
+            // Kurze Rückversicherung, **was** exportiert wird — Quelle und Overlay
+            // auf einen Blick, bevor Auflösung/Codec gewählt werden.
+            Section("Quelle") {
+                if let video = project.video {
+                    LabeledContent("Video") {
+                        Text(video.fileName)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    LabeledContent("Details") {
+                        Text(Self.sourceDetails(video))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                LabeledContent("Overlay") {
+                    if project.hasTelemetry {
+                        Text("Vorlage „\(project.selectedPreset.title)“")
+                    } else {
+                        Text("Ohne Overlay — kein Telemetrie-Track geladen")
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+
             Section("Ausgabe") {
                 Picker("Auflösung", selection: $controller.settings.resolution) {
                     ForEach(ExportSettings.Resolution.allCases) { Text($0.title).tag($0) }
@@ -81,15 +115,6 @@ struct ExportView: View {
 
             Section {
                 statusRow
-            }
-
-            if !project.hasTelemetry {
-                Label(
-                    "Kein Telemetrie-Track geladen — es wird ohne Overlay re-encodiert.",
-                    systemImage: "info.circle"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -142,6 +167,18 @@ struct ExportView: View {
         .buttonStyle(.borderedProminent)
         .controlSize(.large)
         .disabled(controller.settings.outputURL == nil)
+    }
+
+    /// Kompakte Quell-Zeile: Dauer · Maße · fps (nur lesbare Werte).
+    private static func sourceDetails(_ video: LoadedVideo) -> String {
+        var parts = [TelemetryFormat.duration(video.duration)]
+        if let size = video.displaySize, size != .zero {
+            parts.append("\(Int(size.width))×\(Int(size.height))")
+        }
+        if video.nominalFrameRate > 0 {
+            parts.append("\(Int(video.nominalFrameRate.rounded())) fps")
+        }
+        return parts.joined(separator: " · ")
     }
 
     // MARK: - Aktionen

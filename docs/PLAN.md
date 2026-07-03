@@ -10,6 +10,55 @@ Daten-Overlay → Export.
 
 ## Aktueller Stand / Nächster Schritt
 
+- **Stand (2026-07-03, UI/UX-Politur des Workflow-Flusses):** Sechs gezielte
+  Verbesserungen an Schönheit + Bedienkomfort, alles App-Layer (kein Core, keine
+  neuen Quelldateien → kein `gen-project.sh`):
+  - **Status-Seitenleiste** (`ContentView`): Schritt-Zeilen zeigen jetzt eine
+    dynamische Status-Unterzeile („Telemetrie fehlt noch" / „Sync & Overlay
+    anpassen" …) + grünes Häkchen am Import, sobald Video **und** Telemetrie
+    geladen sind (nur dort — Editor/Export haben keinen binären Fertig-Zustand).
+  - **Import-Karten**: (a) Live-**Drop-Highlight** via `dropDestination(…isTargeted:)`
+    (Akzent-Rand + Tint-Fläche beim Drüberschweben — klare „hier fallen lassen"-
+    Affordance); (b) **Video-Thumbnail** statt Icon nach dem Laden — neuer
+    best-effort `VideoImporter.thumbnail(url:)` (`AVAssetImageGenerator`, ~1 s,
+    orientierungsbereinigt, max 480 px) → `ProjectViewModel.videoThumbnail`
+    (`didSet` am `video` verwirft es bei Dateiwechsel/nil; deckt `newProject`/
+    `apply` automatisch ab, Projekt-Öffnen läuft über `loadVideo`).
+  - **Schritt-Indikator in der `WizardFooterBar`**: mittig überlagerte Punktreihe
+    (aktueller Schritt = breite Akzent-Kapsel), zentriert unabhängig von Button-
+    Breiten, `allowsHitTesting(false)`, A11y-Label „Schritt X von 3: …". Alle
+    drei Schritte übergeben ihren `stage`.
+  - **Leere Zustände sind keine Sackgassen mehr**: `StagePlaceholder` kann eine
+    Aktion tragen — Editor/Export ohne Video bieten „Zum Import" (prominenter
+    Button in der `ContentUnavailableView`).
+  - **Export-Rückversicherung**: neue Form-Sektion „Quelle" (Dateiname ·
+    Dauer/Maße/fps · Overlay-Vorlage bzw. Orange-Hinweis „Ohne Overlay") ersetzt
+    den bisherigen Fußnoten-Hinweis am Formularende.
+  - **⌘1–⌘3** wechseln die Schritte (neue `CommandGroup(after: .sidebar)` in
+    `ProjectCommands`).
+  `swift build` grün. **Offen:** Sicht-Abnahme im App-Lauf (Drop-Highlight,
+  Thumbnail-Einblendung, Dots-Zentrierung bei schmalem Fenster).
+
+- **Stand (2026-06-23, Workflow-Navigation — persistente Schritt-Fußleiste):** Der
+  Fluss Import → Editor → Export war nur über die Seitenleiste vorwärts navigierbar
+  (keine Vorwärts-Affordance im Inhalt → der Nutzer musste „wissen", dass der nächste
+  Schritt darunter in der Sidebar liegt). **Neu:** eine wiederverwendbare
+  `WizardFooterBar` (`Views/WizardFooterBar.swift`), die jeder Schritt per
+  `.safeAreaInset(edge: .bottom)` einblendet — Zurück (sekundär, `.bordered`,
+  `.cancelAction`/Esc) links, Weiter (primär, `.borderedProminent`,
+  `.defaultAction`/Return) rechts. **Verdrahtung:** Import → „Weiter zum Editor"
+  (aktiv erst bei Video **und** Telemetrie; dynamischer Hinweis, was noch fehlt);
+  Editor → „Zurück zum Import" + „Weiter zum Export" (Weiter braucht Video); Export →
+  nur „Zurück zum Editor" (während des Exports deaktiviert; die finale Export-Aktion
+  bleibt im Formular). `WorkflowStage` um `next`/`previous` ergänzt. **API-Befund
+  (recherchiert via api-research-specialist, bestätigt):** macOS hat **kein**
+  `.bottomBar`-`ToolbarItemPlacement` (iOS-only) und `.toolbar` rendert nur im
+  Titelbalken → `.safeAreaInset(edge:.bottom)` mit `.bar`-Material ist der idiomatische
+  macOS-Weg (reserviert Layout-Platz, scrollbarer Inhalt/Form endet sauber über der
+  Leiste). Neue Quelldatei → `gen-project.sh` ausgeführt; `swift build VideoOverlayApp`
+  grün. **Offen:** Sicht-Abnahme im App-Lauf (Footer-Höhe/Material in allen drei
+  Schritten, Tastatur-Fluss Return/Esc, Disabled-Hinweis im Import).
+
 - **Stand (2026-06-23, Wetter-APIs verkaufstauglich — Build-Weiche + Attribution +
   DSGVO):** Vorbereitung für einen möglichen kommerziellen Vertrieb. **Kernregel:
   der Release-Build nutzt keinen Provider mit non-commercial-Free-Tier (Open-Meteo)**,

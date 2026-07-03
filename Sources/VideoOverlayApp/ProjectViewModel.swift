@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 import VideoOverlayCore
@@ -25,6 +26,24 @@ enum WorkflowStage: String, CaseIterable, Identifiable {
         case .export: return "square.and.arrow.up"
         }
     }
+
+    /// Nächster Workflow-Schritt (nil am Ende). Treibt die „Weiter"-Navigation.
+    var next: WorkflowStage? {
+        switch self {
+        case .importStage: return .editor
+        case .editor: return .export
+        case .export: return nil
+        }
+    }
+
+    /// Vorheriger Workflow-Schritt (nil am Anfang). Treibt die „Zurück"-Navigation.
+    var previous: WorkflowStage? {
+        switch self {
+        case .importStage: return nil
+        case .editor: return .importStage
+        case .export: return .editor
+        }
+    }
 }
 
 /// Zentrales App-Modell (MVVM). Hält den Projektzustand über die Workflow-Schritte.
@@ -38,7 +57,16 @@ final class ProjectViewModel {
     /// Quelldatei des Tracks (für Projekt-Persistenz; `track` selbst ist abgeleitet).
     var telemetryURL: URL?
     /// Importiertes Video inkl. Metadaten (Phase 2).
-    var video: LoadedVideo?
+    var video: LoadedVideo? {
+        didSet {
+            // Das Vorschaubild gehört zur konkreten Datei — bei Wechsel/Entfernen
+            // sofort verwerfen (das neue lädt `loadVideo` best-effort nach).
+            if video?.url != oldValue?.url { videoThumbnail = nil }
+        }
+    }
+    /// Kleines Vorschaubild des geladenen Videos für die Import-Karte
+    /// (best-effort, `nil` ⇒ Icon-Fallback).
+    var videoThumbnail: CGImage?
 
     /// Aktuell geöffnetes Projektdokument (`.voproj`), falls vorhanden.
     var documentURL: URL?
@@ -248,6 +276,7 @@ final class ProjectViewModel {
         defer { isLoading = false }
         do {
             video = try await VideoImporter.load(url: url)
+            videoThumbnail = await VideoImporter.thumbnail(url: url)
             previewTime = 0
             embeddedIMU = nil // gehört zum vorigen Video — vor der Extraktion verwerfen.
             embeddedVideoStartUTC = nil

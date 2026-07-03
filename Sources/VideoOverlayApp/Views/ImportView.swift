@@ -10,6 +10,9 @@ struct ImportView: View {
 
     @State private var showVideoPicker = false
     @State private var showTelemetryPicker = false
+    /// Schwebt gerade ein Drag über der jeweiligen Karte? (Live-Highlight)
+    @State private var isVideoDropTargeted = false
+    @State private var isTelemetryDropTargeted = false
 
     private static let videoTypes: [UTType] = [.movie, .quickTimeMovie, .mpeg4Movie, .video]
     private static let telemetryTypes: [UTType] =
@@ -38,6 +41,15 @@ struct ImportView: View {
             .frame(maxWidth: .infinity)
         }
         .navigationTitle("Import")
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            WizardFooterBar(
+                onContinue: { project.stage = .editor },
+                continueTitle: "Weiter zum Editor",
+                canContinue: project.isReadyForEditor,
+                disabledHint: missingImportHint,
+                stage: .importStage
+            )
+        }
         .fileImporter(
             isPresented: $showVideoPicker,
             allowedContentTypes: Self.videoTypes
@@ -46,6 +58,16 @@ struct ImportView: View {
             isPresented: $showTelemetryPicker,
             allowedContentTypes: Self.telemetryTypes
         ) { handlePick($0, kind: .telemetry) }
+    }
+
+    /// Erklärt neben dem deaktivierten „Weiter"-Button, was noch fehlt.
+    private var missingImportHint: String? {
+        switch (project.hasVideo, project.hasTelemetry) {
+        case (true, true): return nil
+        case (false, false): return "Video und Telemetrie laden, um fortzufahren"
+        case (false, true): return "Video laden, um fortzufahren"
+        case (true, false): return "Telemetrie laden, um fortzufahren"
+        }
     }
 
     // MARK: - Karten
@@ -58,13 +80,15 @@ struct ImportView: View {
             secondaryText: project.video.map(Self.videoSummary),
             placeholder: "Video hierher ziehen",
             isBusy: project.isLoading,
+            isDropTargeted: isVideoDropTargeted,
+            thumbnail: project.videoThumbnail,
             chooseAction: { showVideoPicker = true }
         )
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first else { return false }
             load(url, kind: .video)
             return true
-        }
+        } isTargeted: { isVideoDropTargeted = $0 }
     }
 
     private var telemetryCard: some View {
@@ -75,13 +99,14 @@ struct ImportView: View {
             secondaryText: project.track.map(Self.trackSummary),
             placeholder: "GPX / FIT hierher ziehen",
             isBusy: project.isLoading,
+            isDropTargeted: isTelemetryDropTargeted,
             chooseAction: { showTelemetryPicker = true }
         )
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first else { return false }
             load(url, kind: .telemetry)
             return true
-        }
+        } isTargeted: { isTelemetryDropTargeted = $0 }
     }
 
     // MARK: - Laden
@@ -213,16 +238,42 @@ private struct ImportCard: View {
     let secondaryText: String?
     let placeholder: String
     let isBusy: Bool
+    /// Schwebt gerade ein Drag über der Karte? → Akzent-Highlight als klare
+    /// „hier fallen lassen"-Affordance.
+    var isDropTargeted: Bool = false
+    /// Vorschaubild des geladenen Videos (nur Video-Karte); ersetzt das Icon.
+    var thumbnail: CGImage?
     let chooseAction: () -> Void
 
     private var isLoaded: Bool { primaryText != nil }
 
     var body: some View {
         VStack(spacing: 12) {
-            Image(systemName: isLoaded ? "checkmark.circle.fill" : systemImage)
-                .font(.system(size: 34))
-                .foregroundStyle(isLoaded ? .green : .secondary)
-                .symbolRenderingMode(.hierarchical)
+            if let thumbnail {
+                Image(decorative: thumbnail, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 110)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(.separator, lineWidth: 1)
+                    )
+                    .overlay(alignment: .bottomLeading) {
+                        // Kleines Geladen-Badge auf dem Bild — ersetzt das große
+                        // Häkchen-Icon, ohne die Bestätigung zu verlieren.
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.white, .green)
+                            .padding(6)
+                            .shadow(radius: 2)
+                    }
+            } else {
+                Image(systemName: isLoaded ? "checkmark.circle.fill" : systemImage)
+                    .font(.system(size: 34))
+                    .foregroundStyle(isLoaded ? .green : .secondary)
+                    .symbolRenderingMode(.hierarchical)
+            }
 
             Text(title).font(.headline)
 
@@ -248,15 +299,23 @@ private struct ImportCard: View {
         }
         .frame(maxWidth: .infinity, minHeight: 180)
         .padding(20)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+        .background(
+            isDropTargeted ? AnyShapeStyle(.tint.opacity(0.12)) : AnyShapeStyle(.quaternary.opacity(0.4)),
+            in: RoundedRectangle(cornerRadius: 12)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: isLoaded ? [] : [6]))
-                .foregroundStyle(.tertiary)
+                .strokeBorder(style: StrokeStyle(
+                    lineWidth: isDropTargeted ? 2.5 : 1.5,
+                    dash: isLoaded || isDropTargeted ? [] : [6]
+                ))
+                .foregroundStyle(isDropTargeted ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
         )
         .overlay(alignment: .center) {
             if isBusy { ProgressView() }
         }
+        .animation(.easeInOut(duration: 0.15), value: isDropTargeted)
+        .animation(.easeInOut(duration: 0.2), value: thumbnail == nil)
     }
 }
 

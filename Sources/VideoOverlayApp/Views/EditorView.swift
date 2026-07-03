@@ -29,7 +29,9 @@ struct EditorView: View {
                 StagePlaceholder(
                     title: "Editor",
                     systemImage: "slider.horizontal.3",
-                    message: "Zuerst ein Video im Import-Schritt laden."
+                    message: "Zuerst ein Video im Import-Schritt laden.",
+                    actionTitle: "Zum Import",
+                    action: { project.stage = .importStage }
                 )
             }
         }
@@ -51,6 +53,17 @@ struct EditorView: View {
                 }
                 .help("Overlay anpassen (Farbe, Größe, Sichtbarkeit)")
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            WizardFooterBar(
+                onBack: { project.stage = .importStage },
+                backTitle: "Zurück zum Import",
+                onContinue: { project.stage = .export },
+                continueTitle: "Weiter zum Export",
+                canContinue: project.hasVideo,
+                disabledHint: "Zuerst ein Video laden",
+                stage: .editor
+            )
         }
         .inspector(isPresented: $showsInspector) {
             OverlayInspector(

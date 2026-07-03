@@ -69,6 +69,19 @@ enum VideoImportError: LocalizedError {
 /// Bewusst `async` (AVFoundation-`load(_:)`), damit die UI beim Öffnen großer
 /// Dateien nicht blockiert.
 enum VideoImporter {
+    /// Erzeugt ein kleines Vorschaubild (~1 s in den Clip, orientierungsbereinigt)
+    /// für die Import-Karte. Best-effort: liefert `nil` statt zu werfen — die Karte
+    /// fällt dann auf das Icon zurück. Die Default-Toleranz des Generators klemmt
+    /// die Zeit bei kürzeren Clips automatisch in die Spieldauer.
+    static func thumbnail(url: URL, maxDimension: CGFloat = 480) async -> CGImage? {
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: maxDimension, height: maxDimension)
+        let time = CMTime(seconds: 1, preferredTimescale: 600)
+        return try? await generator.image(at: time).image
+    }
+
     static func load(url: URL) async throws -> LoadedVideo {
         let asset = AVURLAsset(url: url)
 

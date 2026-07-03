@@ -38,6 +38,18 @@ struct ProjectCommands: Commands {
                 .keyboardShortcut("s", modifiers: [.command, .shift])
                 .disabled(!project.canSaveProject)
         }
+
+        // Schnelle Schritt-Navigation (⌘1–⌘3) im Darstellung-Menü — ergänzt
+        // Seitenleiste und Fußleisten-Buttons um den Tastatur-Weg.
+        CommandGroup(after: .sidebar) {
+            Divider()
+            Button("Import") { project.stage = .importStage }
+                .keyboardShortcut("1", modifiers: .command)
+            Button("Editor") { project.stage = .editor }
+                .keyboardShortcut("2", modifiers: .command)
+            Button("Export") { project.stage = .export }
+                .keyboardShortcut("3", modifiers: .command)
+        }
     }
 
     // MARK: - Aktionen
